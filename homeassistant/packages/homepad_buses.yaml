@@ -1,0 +1,56 @@
+# HomePad Buses tab (UK only): live departures from bustimes.org (Bus Open Data Service), fetched every minute.
+# The departures page has no JSON, so Home Assistant fetches the HTML and the template below picks the table apart.
+#
+# Set up: find your stop on https://bustimes.org, copy the ATCO code from its address
+# (https://bustimes.org/stops/<CODE>) into the two places marked CHANGE ME, and set `lines` to the bus numbers
+# you care about ([] = all). Please don't poll more often than once a minute.
+rest_command:
+  bustimes_departures:
+    url: "https://bustimes.org/stops/{{ stop }}/departures"
+    method: get
+    timeout: 20
+
+template:
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/1"
+      - trigger: homeassistant
+        event: start
+    actions:
+      - action: rest_command.bustimes_departures
+        data:
+          stop: 0100XXX00000   # CHANGE ME: your stop code
+        response_variable: page
+        continue_on_error: true
+      - variables:
+          lines: ["1", "2"]    # CHANGE ME: bus numbers to show ([] = all)
+          rows: >-
+            {%- set ns = namespace(out=[]) -%}
+            {%- set html = page.content if page is defined and page.status is defined and page.status == 200 and page.content is string else '' -%}
+            {%- set body = html.split('<tbody>')[1] if '<tbody>' in html else '' -%}
+            {%- for tr in body.split('<tr>')[1:] -%}
+              {%- set tds = tr.split('<td') -%}
+              {%- if tds | length >= 5 -%}
+                {%- set line = ('<td' ~ tds[1]) | regex_replace('<[^>]*>', ' ') | regex_replace('\s+', ' ') | trim -%}
+                {%- set dest = ('<td' ~ tds[2]).split('<div class="vehicle">')[0] | regex_replace('<[^>]*>', ' ') | regex_replace('&[a-z]+;', '') | regex_replace('\s+', ' ') | trim -%}
+                {%- set s = ('<td' ~ tds[3]) | regex_findall('\d{1,2}:\d{2}') -%}
+                {%- set e = ('<td' ~ tds[4]) | regex_findall('\d{1,2}:\d{2}') -%}
+                {%- if (lines | length == 0 or line in lines) and s | length > 0 -%}
+                  {%- set ns.out = ns.out + [{'line': line, 'dest': dest, 'sched': s[0], 'expected': e[0] if e | length > 0 else ''}] -%}
+                {%- endif -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {{ ns.out[:12] }}
+          ok: "{{ page is defined and page.status is defined and page.status == 200 }}"
+    sensor:
+      - name: "Buses into town"
+        unique_id: homepad_buses
+        icon: mdi:bus
+        # state = time of the next bus (live time when known); the list is in the attributes
+        state: >-
+          {{ (rows[0].expected or rows[0].sched) if rows | length > 0 else ('none' if ok else this.state | default('unknown')) }}
+        availability: "{{ ok or (this.attributes.departures | default([]) | length > 0) }}"
+        attributes:
+          stop_code: 0100XXX00000   # CHANGE ME
+          departures: "{{ rows if ok else this.attributes.departures | default([]) }}"
+          fetched: "{{ now().isoformat() if ok else this.attributes.fetched | default('') }}"

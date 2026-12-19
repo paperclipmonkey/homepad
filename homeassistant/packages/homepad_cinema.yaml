@@ -1,0 +1,159 @@
+# HomePad Cinema tab: Fire TV / Android TV control over ADB.
+#
+# Needs the core "Android Debug Bridge" integration (domain androidtv; Settings → Devices & services → Add) with ADB
+# debugging switched on in the Fire TV's developer options. Its media_player must be
+# media_player.fire_tv, or find-and-replace that name below (and set cinema.player in config.qml).
+#
+# The scripts write their output into the player's `adb_response` attribute, which HomePad reads back:
+#   cinema_feed  - the apps' "continue watching"/recommended items + their deep links (Netflix, iPlayer, Channel 4)
+#   cinema_now   - what's on screen and playing
+#   cinema_open  - open a deep link in an app (ok: true presses OK afterwards, e.g. Netflix Play)
+#   cinema_key   - press a remote button
+# To add apps to the shelf, add their package names to the two regexes in cinema_feed and to cinema.apps in config.qml.
+# Keep the output under 16 KB (HA's attribute limit).
+script:
+  cinema_open:
+    alias: 'Cinema: open on the Fire TV'
+    description: 'Opens a show/film link in a Fire TV app (used by the HomePad Cinema
+      tab). ok=true presses OK afterwards (Netflix title pages: Play/Resume).'
+    mode: restart
+    icon: mdi:television-play
+    fields:
+      uri:
+        description: Deep link
+        required: true
+        selector:
+          text: {}
+      pkg:
+        description: App package
+        required: true
+        selector:
+          text: {}
+      cmp:
+        description: Activity (optional)
+        selector:
+          text: {}
+      ok:
+        description: Press OK after opening
+        selector:
+          boolean: {}
+    sequence:
+    - variables:
+        safe_uri: '{{ uri | replace("''", '''') | replace('';'', '''') }}'
+        safe_pkg: '{{ pkg if pkg is match(''^[A-Za-z0-9_.]+$'') else ''invalid'' }}'
+        safe_cmp: '{{ cmp if (cmp is defined and cmp is match(''^[A-Za-z0-9_./]+$''))
+          else '''' }}'
+    - condition: template
+      value_template: '{{ safe_pkg != ''invalid'' and safe_uri != '''' }}'
+    - if:
+      - condition: state
+        entity_id: media_player.fire_tv
+        state: 'off'
+      then:
+      - action: media_player.turn_on
+        target:
+          entity_id: media_player.fire_tv
+      - delay:
+          seconds: 5
+    - action: androidtv.adb_command
+      target:
+        entity_id: media_player.fire_tv
+      data:
+        command: '{% if safe_pkg != ''com.netflix.ninja'' %}am force-stop {{ safe_pkg
+          }}; {% endif %}am start -a android.intent.action.VIEW -d ''{{ safe_uri }}''
+          {% if safe_cmp %}-n {{ safe_cmp }} {% endif %}-f 0x10000000'
+    - if:
+      - condition: template
+        value_template: '{{ ok | default(false) }}'
+      then:
+      - delay:
+          seconds: 5
+      - action: androidtv.adb_command
+        target:
+          entity_id: media_player.fire_tv
+        data:
+          command: input keyevent 23
+  cinema_feed:
+    alias: 'Cinema: read the Fire TV''s suggestions'
+    description: Puts the apps' 'continue watching' and recommended items (with their
+      links) into media_player.fire_tv's adb_response, for the HomePad Cinema tab.
+    mode: queued
+    icon: mdi:filmstrip-box-multiple
+    sequence:
+    - action: androidtv.adb_command
+      target:
+        entity_id: media_player.fire_tv
+      data:
+        command: dumpsys notification --noredact | awk '/NotificationRecord\(/{k=0;
+          if($0~/category=recommendation/ && match($0,/pkg=(com\.netflix\.ninja|uk\.co\.bbc\.iplayer|com\.channel4\.ondemand)
+          /)){k=1; p=substr($0,RSTART+4,RLENGTH-5); g="-"; if(match($0,/groupKey=[A-Za-z_]+/))
+          g=substr($0,RSTART+9,RLENGTH-9); if(g=="continueWatching" || n[p]++<12) print
+          "R " p " " g; else k=0}} k&&/contentIntent=/{if(match($0,/PendingIntentRecord\{[0-9a-f]+/))
+          print "I " substr($0,RSTART+20,RLENGTH-20)} k&&/android\.title=String/{s=$0;
+          sub(/^ *android\.title=String \(/,"",s); sub(/\)$/,"",s); print "T " substr(s,1,60)}
+          k&&/android\.text=String/{s=$0; sub(/^ *android\.text=String \(/,"",s); sub(/\)$/,"",s);
+          print "X " substr(s,1,90)} k&&/CONTENT_ID=String/{s=$0; sub(/.*\(/,"",s);
+          sub(/\).*/,"",s); print "C " s} k&&/android\.progress=Integer/{s=$0; gsub(/[^0-9]/,"",s);
+          print "P " s} k&&/android\.progressMax=Integer/{s=$0; gsub(/[^0-9]/,"",s);
+          print "M " s}'; echo @@; dumpsys activity intents | awk '/PendingIntentRecord\{[0-9a-f]+
+          (com\.netflix\.ninja|uk\.co\.bbc\.iplayer|com\.channel4\.ondemand) startActivity/{match($0,/\{[0-9a-f]+/);
+          h=substr($0,RSTART+1,RLENGTH-1); next} h&&/requestIntent=/{d="-"; c="-"; if(match($0,/dat=[^
+          ]+/)) d=substr($0,RSTART+4,RLENGTH-4); if(match(d,/deeplink=[^&]+/)) d="https://www.live.bbctvapps.co.uk/tap/iplayer?"
+          substr(d,RSTART,RLENGTH); sub(/\?cntsrc=.*/,"",d); if(match($0,/cmp=[^ ]+/))
+          c=substr($0,RSTART+4,RLENGTH-4); print "H " h " " d " " c; h=""}'
+  cinema_now:
+    alias: 'Cinema: what''s on the Fire TV'
+    description: Focused app plus media session states/descriptions into adb_response,
+      for the HomePad Cinema tab.
+    mode: queued
+    icon: mdi:television-guide
+    sequence:
+    - action: androidtv.adb_command
+      target:
+        entity_id: media_player.fire_tv
+      data:
+        command: dumpsys window | grep -m1 mCurrentFocus; dumpsys media_session | grep
+          -E 'package=|state=PlaybackState|description='
+  cinema_key:
+    alias: 'Cinema: press a remote button'
+    description: Sends one Fire TV remote key (play_pause, rewind, forward, back, home,
+      ok, up, down, left, right).
+    mode: queued
+    icon: mdi:remote-tv
+    fields:
+      key:
+        description: Button
+        required: true
+        selector:
+          select:
+            options:
+            - play_pause
+            - rewind
+            - forward
+            - back
+            - home
+            - ok
+            - up
+            - down
+            - left
+            - right
+    sequence:
+    - variables:
+        codes:
+          play_pause: 85
+          rewind: 89
+          forward: 90
+          back: 4
+          home: 3
+          ok: 23
+          up: 19
+          down: 20
+          left: 21
+          right: 22
+    - condition: template
+      value_template: '{{ key in codes }}'
+    - action: androidtv.adb_command
+      target:
+        entity_id: media_player.fire_tv
+      data:
+        command: input keyevent {{ codes[key] }}

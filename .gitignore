@@ -1,0 +1,4 @@
+build/
+config.qml
+__pycache__/
+test/out/
