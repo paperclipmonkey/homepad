@@ -78,7 +78,7 @@ Opens by itself in the morning (before 10am):
 ## Install
 
 ```sh
-git clone https://github.com/<you>/homepad && cd homepad
+git clone https://github.com/paperclipmonkey/homepad && cd homepad
 ./build.sh                       # builds build/homepad/
 ./install.sh 10.11.99.1          # the tablet over USB (or its Wi-Fi address)
 ```
