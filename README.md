@@ -1,89 +1,153 @@
-# HomePad: Home Assistant on a reMarkable 2
+# HomePad
 
-A bedside control panel for [Home Assistant](https://www.home-assistant.io) that runs as an app on a **reMarkable 2**
-e-ink tablet. Big, tappable tiles for lights and plugs; a morning "Today" page with weather, calendar and bin day;
-to-do lists you can add to by handwriting; a Fire TV remote with a "continue watching" shelf; and live bus times.
+**A Home Assistant control panel for the reMarkable 2.**
 
-| Home | Today |
-| --- | --- |
-| ![Home page](docs/home.png) | ![Today page](docs/today.png) |
+HomePad turns a reMarkable 2 e-ink tablet into a calm, always-ready bedside (or kitchen, or hallway) panel for
+[Home Assistant](https://www.home-assistant.io). It runs as an app inside the normal reMarkable interface, next to your
+notebooks, using [xovi](https://github.com/asivery/xovi) and [AppLoad](https://github.com/asivery/rm-appload).
 
-Everything is set in one file, `config.qml`, which lives on the tablet. Change it over SSH and reopen the app: no rebuild.
+<p align="center">
+  <img src="docs/home.png" width="30%" alt="Home page: tiles for lamps, a dimmer, scripts and an all-off button">
+  <img src="docs/today.png" width="30%" alt="Today page: weather, hourly forecast, calendar and bin day">
+  <img src="docs/cinema.png" width="30%" alt="Cinema page: Fire TV remote and a continue-watching shelf">
+</p>
+
+Everything specific to your house lives in one file on the tablet, `config.qml`. Edit it over SSH, reopen the app,
+done: no rebuild. Tabs you don't set up simply don't appear.
+
+## Features
+
+### Home
+- **Tiles** for anything you can switch: lights, plugs, fans. Tap to toggle; the tile flips straight away and
+  catches up when Home Assistant confirms.
+- **Dimmers**: a light can take a whole row with brightness steps.
+- **Script and scene buttons** ("Good night", "Feed the cats") and **all-off** buttons for a list of things.
+- **Status line** that only speaks up when something needs you: a door left open, the washing machine running,
+  CO₂ high in the bedroom, or *"Bins out tonight: black bin, food"* the evening before collection.
+
+### Today
+Opens by itself in the morning (before 10am):
+- current weather and a six-hour strip, then the next four days, from any Home Assistant weather entity;
+- today's events from your calendars;
+- **bin day** (via [Waste Collection Schedule](https://github.com/mampfes/hacs_waste_collection_schedule), including
+  weekly food bins your council only lists once);
+- a quick "around the house" summary, a few room temperatures, and an optional note (for example, one written each
+  morning by an AI automation).
+
+### Lists
+<img src="docs/lists.png" width="30%" align="right" alt="Lists page: a handwriting box above a shopping list">
+
+- Any Home Assistant to-do list: Local To-do, Google Keep, Todoist and so on. Switch between several.
+- Tap an item to tick it off.
+- **Write on the tablet to add items.** Scribble "milk, bin bags" with the pen and tap **Add**: the handwriting is
+  read by a vision model (via [OpenRouter](https://openrouter.ai), your own key) and lands on the list as tidy items.
+  A "to watch" list gets proper film and series titles.
+- With the optional `inkpad` extension the pen draws at notebook speed.
+
+<br clear="right">
+
+### Cinema (Fire TV / Android TV)
+- A big **remote**: play/pause, skip, back, home, and a D-pad, plus your living-room lamps.
+- **What's on**: shows when the TV's on, which app is open and whether it's playing.
+- **Up next**: a shelf read from the apps' own *continue watching* and recommendations (Netflix, BBC iPlayer,
+  Channel 4). Tap a title and it starts on the TV, switching the TV on first if needed.
+- PlayStation now-playing too, if you use the PlayStation Network integration.
+
+### Buses (UK)
+<img src="docs/buses.png" width="30%" align="right" alt="Buses page: departures with minutes to go">
+
+- Live departures for your stop from [bustimes.org](https://bustimes.org), refreshed every minute by Home Assistant.
+- Minutes to go, live times when the bus is tracked, and buses you can't walk to in time greyed out.
+
+<br clear="right">
+
+### Made for e-ink
+- Black on white, large type and big touch targets; nothing animates.
+- Portrait or landscape (the rotate button is remembered).
+- When Home Assistant can't be reached it says *why* (Wi-Fi off, router unreachable, Home Assistant not answering,
+  battery low) and retries, then refreshes as soon as the tablet wakes.
 
 ## What you need
 
-- A **reMarkable 2** with developer mode / SSH access and **[xovi](https://github.com/asivery/xovi) +
-  [AppLoad](https://github.com/asivery/rm-appload)** installed (AppLoad is what runs third-party apps inside the normal
-  reMarkable interface). Tested on firmware 3.29. **Turn off automatic software updates** on the tablet: a firmware
-  update can stop xovi loading until it's updated too.
-- **Home Assistant** reachable from the tablet's Wi-Fi, and a **long-lived access token** (your profile → Security).
-- A computer with Python 3 and `pip install PySide6` (for Qt's `rcc`, used to build the app, and for the preview).
+- A **reMarkable 2** with SSH access, and **xovi + AppLoad** installed (follow their instructions for your firmware).
+  Tested on firmware 3.29. **Turn off automatic updates** on the tablet: a firmware update can stop xovi loading
+  until it's updated too.
+- **Home Assistant** on the same network, and a **long-lived access token** (your profile → Security).
+- A computer with Python 3 and `pip install PySide6` (it provides Qt's `rcc` to build the app, and runs the preview).
 
 ## Install
 
 ```sh
+git clone https://github.com/<you>/homepad && cd homepad
 ./build.sh                       # builds build/homepad/
-./install.sh 10.11.99.1          # tablet over USB (or its Wi-Fi address)
+./install.sh 10.11.99.1          # the tablet over USB (or its Wi-Fi address)
 ```
 
-The first install copies `config.example.qml` to the tablet as `config.qml`. Edit it there:
+The first install puts `config.example.qml` on the tablet as `config.qml`. Edit it there:
 
 ```sh
 ssh root@10.11.99.1
 vi /home/root/xovi/exthome/appload/homepad/config.qml
 ```
 
-Set `url` (use the IP address, not `homeassistant.local`), `token`, and replace the example entity ids with your own.
-Then on the tablet: AppLoad menu → **Reload** → open HomePad. Later installs never overwrite your `config.qml`.
+Set `url` (use the **IP address**, not `homeassistant.local`), `token`, and swap the example entity ids for yours.
+Then on the tablet open AppLoad's menu → **Reload** → HomePad. Reinstalling never overwrites your `config.qml`.
 
-## Config at a glance
+## Configure
 
-| Section | What it does |
+`config.example.qml` is commented line by line. In short:
+
+| Section | What it sets |
 | --- | --- |
-| `status` | One-line alerts at the top of Home: doors open, appliances running, CO₂ high, bins out tonight. |
-| `tiles` | Toggle tiles, dimmers (`dimmer: true`), script/scene buttons (`action`) and "all off" buttons (`all_off`). |
-| `today` | Weather entity, calendars, a few temperatures, and an optional note entity. Opens automatically before 10am. |
-| `lists` | Any Home Assistant to-do lists. With an OpenRouter key, write items by hand and tap **Add**. |
-| `cinema` | Fire TV control. Needs `homeassistant/packages/homepad_cinema.yaml`. Delete the section to hide the tab. |
-| `buses` | UK bus departures. Needs `homeassistant/packages/homepad_buses.yaml`. Delete the section to hide the tab. |
-| `bins` | Bin days from the [Waste Collection Schedule](https://github.com/mampfes/hacs_waste_collection_schedule) integration. |
+| `url`, `token`, `refreshSeconds` | How to reach Home Assistant. |
+| `status` | Alert lines. `kind`: `door`, `power` (watts above `threshold` = running), `media`, `bins`, or a plain number with `unit` and `alertAbove`. |
+| `tiles` | `entity` to toggle, `dimmer: true`, `action` for a script/scene, `all_off: [...]`, optional `icon` and `hint`. |
+| `today` | `weather`, `calendars`, `temperatures`, optional `note` entity. |
+| `lists` | To-do entities, each `kind: shopping` or `watch`. Add `openrouterKey` for handwriting. |
+| `cinema` | `player`, lamp `switches`, shelf `apps`, optional `playstation` and `watchlist`. Remove to hide the tab. |
+| `buses` | The sensor from `homepad_buses.yaml`, a label and `walkMinutes`. Remove to hide the tab. |
+| `bins` | The Waste Collection Schedule sensor, friendly `names` and `weekly` containers. |
 
-The comments in `config.example.qml` explain every option.
+## Home Assistant extras
 
-## Home Assistant side (optional tabs)
+The Cinema and Buses tabs need a little Home Assistant config. Copy the files you want from
+`homeassistant/packages/` into your config's `packages` folder (enable packages with
+`homeassistant: packages: !include_dir_named packages` in `configuration.yaml`) and restart.
 
-Copy the packages you want into your Home Assistant config and enable packages if you haven't
-(`homeassistant: packages: !include_dir_named packages` in `configuration.yaml`), then restart.
+- **`homepad_cinema.yaml`**: four scripts that drive a Fire TV over ADB with the core *Android Debug Bridge*
+  integration (turn on ADB debugging in the Fire TV's developer options). Your player should be
+  `media_player.fire_tv`, or rename it in the file.
+- **`homepad_buses.yaml`**: one sensor for one bus stop. Put your stop code (from its bustimes.org address) and bus
+  numbers in the places marked `CHANGE ME`.
 
-- `homepad_cinema.yaml`: four scripts that drive a Fire TV over ADB (the core *Android Debug Bridge* integration).
-  The shelf reads Netflix, BBC iPlayer and Channel 4's own "continue watching" suggestions.
-- `homepad_buses.yaml`: polls [bustimes.org](https://bustimes.org) once a minute for one stop. Put your stop code in.
+## Try it on a computer
+
+You can see exactly how your config will look before it goes near the tablet:
+
+```sh
+python3 test/mock_ha.py my-config.qml &   # a pretend Home Assistant with made-up states for your entities
+python3 test/preview.py my-config.qml     # renders every tab to test/out/*.png
+```
+
+(The screenshots in this README come from the example config this way.)
 
 ## Faster handwriting (optional)
 
-Without anything extra, handwriting on the Lists tab is drawn by the app (works, but laggy). `extras/inkpad` is a
-small xovi extension that draws ink natively, at the same speed as a notebook. It finds internal functions by byte
-pattern, so it is tied to firmware 3.29; test carefully on other versions. Build it with an ARM cross-compiler
-(`arm-linux-gnueabihf-gcc`) after cloning xovi next to it (`git clone https://github.com/asivery/xovi extras/xovi`),
-then copy `inkpad.so` into the tablet's xovi extensions folder.
+On its own, HomePad draws handwriting in QML, which works but lags. `extras/inkpad` is a small xovi extension that
+draws the pen natively, as fast as a notebook. It finds internal functions by byte pattern, so it's tied to firmware
+3.29: test it carefully on anything else. Build with an ARM cross-compiler after cloning xovi beside it
+(`git clone https://github.com/asivery/xovi extras/xovi`, then `make -C extras/inkpad`) and copy `inkpad.so` into the
+tablet's xovi extensions folder.
 
-## Try it on a computer first
+## Good to know
 
-```sh
-python3 test/mock_ha.py config.example.qml &     # a pretend Home Assistant on 127.0.0.1:8124
-python3 test/preview.py                         # renders each tab to test/out/*.png
-```
-
-Point it at your own config to check it before copying it to the tablet: `python3 test/mock_ha.py my-config.qml &`
-then `python3 test/preview.py my-config.qml` (entity states are made up).
-
-## Tips
-
-- **Restart the reMarkable UI sparingly.** Several `systemctl restart xochitl` in a few minutes trip a safety limit
-  and the tablet reboots without xovi. Use AppLoad's Reload for app changes. (Recovery: run `/home/root/xovi/start`.)
-- If the tablet's Wi-Fi goes quiet after sleeping, HomePad shows an offline panel with the reason and retries.
-- `config.qml` holds your token: keep it `chmod 600` and out of any repository.
+- **Restart the reMarkable interface sparingly.** Several `systemctl restart xochitl` within a few minutes trip a
+  safety limit and the tablet reboots without xovi (run `/home/root/xovi/start` to recover). AppLoad's Reload is
+  all an app update needs.
+- If the tablet sometimes stays "connected" to Wi-Fi without passing traffic after sleeping, turning off Wi-Fi power
+  saving for your home network fixes it: `nmcli con modify <your-ssid> 802-11-wireless.powersave 2`.
+- `config.qml` holds your Home Assistant token: keep it `chmod 600` (the installer does) and out of git.
 
 ## Licence
 
-MIT. See `LICENSE`.
+MIT. See [LICENSE](LICENSE).

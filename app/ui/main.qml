@@ -28,7 +28,7 @@ Rectangle {
     property var daily: []             // weather forecasts
     property var hourly: []
     property var events: []            // today's calendar events [{time, summary}]
-    // to-do lists (Google Keep via HA): cfg.lists = [{ name, entity, kind: "shopping" | "watch" }] (or the older cfg.list)
+    // to-do lists (any HA todo entity): cfg.lists = [{ name, entity, kind: "shopping" | "watch" }] (or the older cfg.list)
     readonly property var allLists: cfg ? (cfg.lists ? cfg.lists : (cfg.list ? [cfg.list] : [])) : []
     property int listIdx: 0
     readonly property var curList: allLists.length ? allLists[Math.min(listIdx, allLists.length - 1)] : null
@@ -982,7 +982,7 @@ Rectangle {
                 }
                 Text { width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 28; color: "#555"; topPadding: 10
                        text: (writeStrip.on ? (root.curList && root.curList.kind === "watch" ? "Write shows or films in the box and tap Add. " : "Write items in the box and tap Add. ") : "")
-                             + "Tap an item to tick it off. It all syncs to Google Keep." }
+                             + "Tap an item to tick it off. It all syncs through Home Assistant." }
             }
         }
 
@@ -1167,7 +1167,7 @@ Rectangle {
                         text: root.shelfLoading ? "Fetching what your apps suggest…" : cinemaPage.tvOffline ? "The Fire TV isn't answering, so there's nothing to show yet."
                               : "Nothing yet. Tap the refresh button to ask the Fire TV."
                     }
-                    Column {    // the shared "To watch" list (Google Keep)
+                    Column {    // the shared "To watch" list
                         visible: root.watchEntity !== ""
                         width: shelfCol.width; spacing: 14
                         readonly property var items: root.listData[root.watchEntity] || []

@@ -24,6 +24,19 @@ def forecast(kind):
     if kind == "daily":
         return [{"datetime": (now + datetime.timedelta(days=i)).isoformat(), "condition": c[i % 4], "temperature": 8 + i, "templow": 2, "precipitation": [0, 1.2][i % 2], "wind_speed": 14} for i in range(6)]
     return [{"datetime": (now + datetime.timedelta(hours=i)).isoformat(), "condition": c[(i // 3) % 4], "temperature": 5 + i * 0.3} for i in range(24)]
+# a made-up Fire TV shelf for the Cinema tab (same format as script.cinema_feed's output)
+SHOWS = [("com.netflix.ninja", "continueWatching", "The Lighthouse Keepers, Series 2: Episode 4", ""),
+         ("com.netflix.ninja", "-", "Midnight Bakery", "Series 1, Episode 1 - A pastry chef opens a shop that only trades after dark."),
+         ("com.netflix.ninja", "-", "Orbit", "A stranded engineer has 90 minutes to get home."),
+         ("uk.co.bbc.iplayer", "-", "Coastal Walks", "Series 3, Episode 2 - From St Ives to Zennor along the cliffs."),
+         ("uk.co.bbc.iplayer", "-", "The Quiz Barge", "Series 5, Episode 7 - Four canal boats race for the trophy."),
+         ("uk.co.bbc.iplayer", "-", "Allotment Wars", "Series 1, Episode 3 - Marrows at dawn."),
+         ("com.channel4.ondemand", "-", "Grand Designs on a Shoestring", "Series 2, Episode 1 - A shed becomes a home."),
+         ("com.channel4.ondemand", "-", "Night Shift", "Series 1, Episode 1 - Six hours in a city A&E.")]
+FEED = ""
+for i, (pkg, grp, title, text) in enumerate(SHOWS):
+    FEED += "R %s %s\nI h%d\nT %s\nX %s\n" % (pkg, grp, i, title if grp == "-" else "Continue watching", text or title)
+FEED += "@@\n" + "".join("H h%d https://example.com/watch/%d -\n" % (i, i) for i in range(len(SHOWS)))
 CALLS = []
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -43,6 +56,10 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0)); body = json.loads(self.rfile.read(n) or b"{}")
         CALLS.append([self.path, body])
+        if self.path.endswith("/script/cinema_feed"):
+            A.setdefault("media_player.fire_tv", {})["adb_response"] = FEED; return self.send([])
+        if self.path.endswith("/script/cinema_now"):
+            A.setdefault("media_player.fire_tv", {})["adb_response"] = ""; return self.send([])
         if "get_forecasts" in self.path: return self.send({"service_response": {body["entity_id"]: {"forecast": forecast(body["type"])}}})
         if "todo/get_items" in self.path:
             return self.send({"service_response": {body["entity_id"]: {"items": [{"uid": "a%d" % i, "summary": s, "status": "needs_action"} for i, s in enumerate(["Milk", "Bread", "Bin bags"])]}}})
