@@ -127,8 +127,9 @@ The Cinema and Buses tabs need a little Home Assistant config. Copy the files yo
 - **`homepad_buses.yaml`**: one sensor for one bus stop. Put your stop code (from its bustimes.org address) and bus
   numbers in the places marked `CHANGE ME`.
 
-- **`homepad_photos.yaml`** + **`scripts/homepad_photos.py`** (photo frame): put the script in your config's
-  `scripts` folder. In the Photos app, make a shared album, turn on **Public Website** and copy its link
+- **`homepad_photos.yaml`** + **`scripts/homepad_photos.py`** (photo frame): put the script, `homepad_faces.py`
+  and `haarcascade_frontalface_default.xml` in your config's `scripts` folder (crops are chosen around faces; the
+  cascade file is OpenCV's, under the Intel License Agreement). In the Photos app, make a shared album, turn on **Public Website** and copy its link
   (`https://photos.icloud.com/shared/album/<key>`). Then add to `secrets.yaml`:
   `homepad_album_key: <key>` and `homepad_photos_dir: <any long random name>`. The random folder name matters,
   because Home Assistant serves `/local/` without a login. Set `frame.photos` in config.qml to

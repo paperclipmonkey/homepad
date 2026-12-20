@@ -1,9 +1,10 @@
 # HomePad photo frame: keeps /config/www/homepad/<secret dir>/ in step with the "Homepad" iCloud shared album.
 # scripts/homepad_photos.py does the work (album key + folder name in secrets.yaml: homepad_album_key,
-# homepad_photos_dir). Each run handles ~45 s of new photos, so a big batch fills in over a few runs.
+# homepad_photos_dir). It runs detached (face finding takes a few seconds a photo on the Pi, more than
+# shell_command's 60 s limit allows for a batch); log in /tmp/homepad_photos.log inside the HA container.
 # Run now: Developer tools → Events → fire `homepad_photos_run`.
 shell_command:
-  homepad_photos: "python3 /config/scripts/homepad_photos.py"
+  homepad_photos: "nohup python3 /config/scripts/homepad_photos.py > /tmp/homepad_photos.log 2>&1 &"
 
 automation:
   - id: homepad_photos_sync
@@ -18,9 +19,3 @@ automation:
         event: start
     actions:
       - action: shell_command.homepad_photos
-        response_variable: result
-      - action: system_log.write
-        data:
-          level: debug
-          logger: homepad_photos
-          message: "{{ result.stdout | default(result) }}"

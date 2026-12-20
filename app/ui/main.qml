@@ -1808,116 +1808,186 @@ Rectangle {
         }
         MouseArea { anchors.fill: parent; onClicked: root.stopFrame() }
 
+        // info band: four columns on the white paper below the photo's fade (the Pi fades 66–80 % of the height)
         Item {
             id: band
-            x: 72; width: parent.width - 144; height: 290
-            anchors.bottom: parent.bottom; anchors.bottomMargin: 48
+            x: 64; width: parent.width - 128; height: 236
+            anchors.bottom: parent.bottom; anchors.bottomMargin: 36
+            readonly property int gap: 52
+            readonly property int head: 22      // the small-caps headings share one line across the columns
+            readonly property int bodyTop: 40
 
-            // time + date + now
+            // 1. time + date (+ bins on bin night)
             Column {
                 id: frameClock
-                anchors.left: parent.left; anchors.bottom: parent.bottom
-                spacing: 2
-                Text { text: Qt.formatTime(clock.now, "HH:mm"); font.pixelSize: 190; font.bold: true; font.letterSpacing: -6; lineHeight: 0.85 }
+                width: 420; spacing: 0
+                Text { text: Qt.formatTime(clock.now, "HH:mm"); font.pixelSize: 140; font.bold: true; font.letterSpacing: -4; lineHeight: 0.82; topPadding: -6 }
                 Text {
-                    font.family: frame.serif; font.italic: true; font.pixelSize: 40
+                    font.family: frame.serif; font.italic: true; font.pixelSize: 38; topPadding: 6
                     text: Qt.formatDate(clock.now, "dddd d MMMM")
-                          + (cfg && cfg.today && root.states[cfg.today.weather] ? "  ·  " + Math.round(attr(cfg.today.weather, "temperature")) + "°, " + shortCondition(stateOf(cfg.today.weather)) : "")
                 }
                 Text {
                     property var bd: root.binDays()
-                    font.pixelSize: 32; textFormat: Text.StyledText; topPadding: 8
+                    font.pixelSize: 28; textFormat: Text.StyledText; topPadding: 6
                     text: bd.length && bd[0].days <= 1 ? "<b>" + (bd[0].days === 0 ? "Bins today" : "Bins out tonight") + "</b>: " + bd[0].what : ""
                     visible: text !== ""
                 }
             }
 
-            // next 12 hours: temperature line over rain bars
+            // 2. next 12 hours: temperature line over rain bars
             Item {
                 id: weatherBox
-                anchors.left: frameClock.right; anchors.leftMargin: 56; anchors.bottom: parent.bottom
-                width: 560; height: 250
-                Text { id: wTitle; text: "NEXT 12 HOURS"; font.pixelSize: 22; font.bold: true; font.letterSpacing: 2 }
+                x: frameClock.width + band.gap; width: 520; height: parent.height
+                Text { text: "NEXT 12 HOURS"; font.pixelSize: band.head; font.bold: true; font.letterSpacing: 2 }
+                Text {
+                    anchors.right: parent.right; font.pixelSize: band.head; font.bold: true
+                    text: { var hs = root.next12(); if (!hs.length) return "";
+                            var now = cfg && cfg.today && root.states[cfg.today.weather] ? Math.round(attr(cfg.today.weather, "temperature")) + "° " + shortCondition(stateOf(cfg.today.weather)).toLowerCase() + "  ·  " : "";
+                            var t = 0; for (var i = 0; i < hs.length; i++) t += hs[i].precipitation || 0;
+                            return now + (t < 0.2 ? "dry" : (t < 1 ? "a little rain" : Math.round(t) + " mm rain")); }
+                }
                 Canvas {
                     id: frameWeather
-                    anchors.top: wTitle.bottom; anchors.topMargin: 8; width: parent.width; height: parent.height - wTitle.height - 8
+                    y: band.bodyTop; width: parent.width; height: parent.height - band.bodyTop
                     onPaint: {
                         var c = getContext("2d"); c.reset();
                         var hs = root.next12(); if (hs.length < 2) return;
-                        var w = width, h = height, top = 34, bottom = h - 34, mid = top + (bottom - top) * 0.55;
+                        var w = width, h = height, top = 30, bottom = h - 34, mid = top + (bottom - top) * 0.6;
                         var lo = 1e9, hi = -1e9, rainMax = 1;
                         for (var i = 0; i < hs.length; i++) { lo = Math.min(lo, hs[i].temperature); hi = Math.max(hi, hs[i].temperature); rainMax = Math.max(rainMax, hs[i].precipitation || 0); }
                         if (hi - lo < 4) { var m = (hi + lo) / 2; lo = m - 2; hi = m + 2; }
                         var step = w / hs.length;
-                        // rain: solid bars from the baseline (mm), none when dry
-                        c.fillStyle = "#555";
+                        c.fillStyle = "#666";
                         for (i = 0; i < hs.length; i++) {
                             var mm = hs[i].precipitation || 0; if (mm <= 0) continue;
                             var bh = Math.max(6, (bottom - mid) * mm / rainMax);
                             c.fillRect(i * step + 6, bottom - bh, step - 12, bh);
                         }
                         c.fillStyle = "black"; c.fillRect(0, bottom, w, 2);
-                        // temperature line
                         function ty(t) { return top + (mid - top) * (1 - (t - lo) / (hi - lo)); }
                         c.strokeStyle = "black"; c.lineWidth = 5; c.lineJoin = "round"; c.beginPath();
                         for (i = 0; i < hs.length; i++) { var x = i * step + step / 2; if (i) c.lineTo(x, ty(hs[i].temperature)); else c.moveTo(x, ty(hs[i].temperature)); }
                         c.stroke();
-                        // labels: warmest + coldest temperature, a few hours, rain total
                         c.font = "bold 26px sans-serif"; c.textAlign = "center";
                         var iHi = 0, iLo = 0;
                         for (i = 1; i < hs.length; i++) { if (hs[i].temperature > hs[iHi].temperature) iHi = i; if (hs[i].temperature < hs[iLo].temperature) iLo = i; }
-                        c.fillText(Math.round(hs[iHi].temperature) + "°", iHi * step + step / 2, ty(hs[iHi].temperature) - 14);
-                        if (iLo !== iHi) c.fillText(Math.round(hs[iLo].temperature) + "°", iLo * step + step / 2, ty(hs[iLo].temperature) + 36);
+                        c.fillText(Math.round(hs[iHi].temperature) + "°", Math.min(w - 24, Math.max(24, iHi * step + step / 2)), ty(hs[iHi].temperature) - 12);
+                        if (iLo !== iHi) c.fillText(Math.round(hs[iLo].temperature) + "°", Math.min(w - 24, Math.max(24, iLo * step + step / 2)), Math.min(bottom - 8, ty(hs[iLo].temperature) + 34));
                         c.font = "22px sans-serif";
-                        for (i = 0; i < hs.length; i += 3) c.fillText(Qt.formatTime(new Date(hs[i].datetime), "HH:mm"), i * step + step / 2, h - 4);
-                        var total = 0; for (i = 0; i < hs.length; i++) total += hs[i].precipitation || 0;
-                        c.textAlign = "right"; c.font = "bold 22px sans-serif";
-                        c.fillText(total < 0.2 ? "dry" : (total < 1 ? "a little rain" : Math.round(total) + " mm rain"), w, 16);
+                        for (i = 0; i < hs.length; i += 3) {
+                            c.textAlign = i === 0 ? "left" : "center";
+                            c.fillText(Qt.formatTime(new Date(hs[i].datetime), "HH:mm"), i === 0 ? 0 : i * step + step / 2, h - 4);
+                        }
                     }
                 }
             }
 
-            // cat flap activity (no direction or cat, just when) + next bus
-            Column {
-                anchors.left: weatherBox.right; anchors.leftMargin: 56; anchors.right: parent.right; anchors.bottom: parent.bottom
-                spacing: 10
-                Text { text: "CAT FLAP · 24 H"; font.pixelSize: 22; font.bold: true; font.letterSpacing: 2; visible: !!(root.frameCfg && root.frameCfg.catFlap) }
+            // 3. next buses: route badge, time, countdown in columns
+            Item {
+                id: busBox
+                x: weatherBox.x + weatherBox.width + band.gap; width: 330; height: parent.height
+                property var rows: root.busRows().filter(function (r) { return r.mins >= 0; }).slice(0, 3)
+                visible: !!root.bus
+                Row {
+                    spacing: 10
+                    Canvas {        // a little bus (the tablet's fonts have no symbols)
+                        width: 30; height: 26; anchors.verticalCenter: parent.verticalCenter
+                        onPaint: {
+                            var c = getContext("2d"); c.reset(); c.fillStyle = "black";
+                            c.beginPath(); c.moveTo(4, 0); c.lineTo(26, 0); c.quadraticCurveTo(30, 0, 30, 4); c.lineTo(30, 20); c.lineTo(0, 20); c.lineTo(0, 4); c.quadraticCurveTo(0, 0, 4, 0); c.fill();
+                            c.fillStyle = "white"; c.fillRect(3, 3, 11, 8); c.fillRect(16, 3, 11, 8); c.fillRect(3, 14, 3, 3); c.fillRect(24, 14, 3, 3);
+                            c.fillStyle = "black"; c.fillRect(3, 20, 6, 6); c.fillRect(21, 20, 6, 6);
+                        }
+                    }
+                    Text { text: "NEXT BUSES"; font.pixelSize: band.head; font.bold: true; font.letterSpacing: 2 }
+                }
+                Column {
+                    y: band.bodyTop; width: parent.width; spacing: 12
+                    Repeater {
+                        model: busBox.rows
+                        Item {
+                            width: busBox.width; height: 50
+                            Rectangle {
+                                id: badge; width: 72; height: 46; radius: 8; color: "black"; anchors.verticalCenter: parent.verticalCenter
+                                Text { anchors.centerIn: parent; text: modelData.line; color: "white"; font.pixelSize: 30; font.bold: true }
+                            }
+                            Text { x: badge.width + 18; anchors.verticalCenter: parent.verticalCenter; text: modelData.time; font.pixelSize: 32; font.bold: true }
+                            Text { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 30
+                                   text: modelData.mins <= 0 ? "due" : modelData.mins + " min" }
+                        }
+                    }
+                    Text { visible: busBox.rows.length === 0; text: "No buses soon"; font.pixelSize: 28; color: "#555" }
+                }
+            }
+
+            // 4. cat flap activity over the last day (no direction or cat, just when)
+            Item {
+                id: flapBox
+                x: busBox.visible ? busBox.x + busBox.width + band.gap : weatherBox.x + weatherBox.width + band.gap
+                width: parent.width - x; height: parent.height
+                visible: !!(root.frameCfg && root.frameCfg.catFlap)
+                Text { text: "CAT FLAP"; font.pixelSize: band.head; font.bold: true; font.letterSpacing: 2 }
+                Text { anchors.right: parent.right; font.pixelSize: band.head; color: "#444"
+                       text: root.flapTicks.length ? root.flapTicks.length + " visits" : "" }
                 Canvas {
                     id: frameFlap
-                    visible: !!(root.frameCfg && root.frameCfg.catFlap)
-                    width: parent.width; height: 76
+                    y: band.bodyTop; width: parent.width; height: parent.height - band.bodyTop
                     onPaint: {
                         var c = getContext("2d"); c.reset();
-                        var w = width, base = 50;
-                        // night shading 18:00–07:00 so the ticks have some context
+                        var w = width, h = height, top = 10, base = h - 34;
                         var now = new Date(), t0 = now.getTime() - 24 * 3600 * 1000;
-                        c.fillStyle = "#e6e6e6";
-                        for (var k = 0; k < 24 * 4; k++) {
-                            var d = new Date(t0 + k * 15 * 60000), hr = d.getHours();
-                            if (hr >= 18 || hr < 7) c.fillRect(k / 96 * w, 6, w / 96 + 1, base - 6);
+                        // night shading 18:00–07:00 for context
+                        c.fillStyle = "#e3e3e3";
+                        for (var k = 0; k < 96; k++) {
+                            var hr = new Date(t0 + k * 15 * 60000).getHours();
+                            if (hr >= 18 || hr < 7) c.fillRect(k / 96 * w, top, w / 96 + 1, base - top);
                         }
                         c.fillStyle = "black"; c.fillRect(0, base, w, 2);
                         var t = root.flapTicks;
-                        for (var i = 0; i < t.length; i++) c.fillRect(Math.round(t[i] * (w - 5)), 10, 5, base - 10);
-                        c.font = "20px sans-serif"; c.textAlign = "left"; c.fillText(Qt.formatTime(new Date(t0), "HH:mm"), 0, base + 26);
-                        c.textAlign = "right"; c.fillText("now", w, base + 26);
-                    }
-                }
-                // the next few buses, to plan by
-                Column {
-                    width: parent.width; spacing: 2
-                    property var rows: root.busRows().filter(function (r) { return r.mins >= 0; }).slice(0, 3)
-                    visible: !!root.bus && rows.length > 0
-                    Text { text: "NEXT BUSES"; font.pixelSize: 22; font.bold: true; font.letterSpacing: 2; topPadding: 6 }
-                    Repeater {
-                        model: parent.rows
-                        Text {
-                            width: parent.width; elide: Text.ElideRight; font.pixelSize: 30; textFormat: Text.StyledText
-                            text: "<b>" + modelData.line + "</b>  " + modelData.time + "  ·  " + (modelData.mins <= 0 ? "due" : modelData.mins + " min")
+                        for (var i = 0; i < t.length; i++) c.fillRect(Math.round(t[i] * (w - 5)), top + 8, 5, base - top - 8);
+                        // hour marks at 00, 06, 12, 18
+                        c.font = "22px sans-serif"; c.textAlign = "center";
+                        for (var hh = 0; hh < 24; hh++) {
+                            var d = new Date(t0 + hh * 3600000); d.setMinutes(0, 0, 0); d = new Date(d.getTime() + 3600000);
+                            if (d.getHours() % 6 !== 0) continue;
+                            var x = (d.getTime() - t0) / (24 * 3600000) * w;
+                            if (x < 30 || x > w - 70) continue;
+                            c.fillRect(x - 1, base, 2, 8); c.fillText(Qt.formatTime(d, "HH:mm"), x, h - 4);
                         }
+                        c.textAlign = "right"; c.fillText("now", w, h - 4);
                     }
                 }
             }
+        }
+    }
+
+    // remote control for testing: write lines to /tmp/homepad/cmd on the tablet, e.g.
+    //   echo "page cinema" > /tmp/homepad/cmd     (pages: home today lists cinema buses)
+    //   frame | stopframe | nextphoto | refresh | rotate | menu | nomenu
+    // HomePad reads the file every 2 s, runs the lines and empties it.
+    function runCmd(line) {
+        var a = line.trim().split(/\s+/), c = a[0];
+        if (c === "page" && a[1]) { menuOpen = false; if (framing) framing = false; page = a[1];
+            if (page === "today") refreshToday(); if (page === "lists") refreshList(); if (page === "cinema") enterCinema(); refresh(); }
+        else if (c === "frame") startFrame(true);
+        else if (c === "stopframe") stopFrame();
+        else if (c === "nextphoto") nextPhoto();
+        else if (c === "refresh") refresh();
+        else if (c === "rotate") rotate();
+        else if (c === "menu") menuOpen = true;
+        else if (c === "nomenu") menuOpen = false;
+    }
+    Timer {
+        interval: 2000; repeat: true; running: true
+        onTriggered: {
+            var x = new XMLHttpRequest();
+            x.onreadystatechange = function () {
+                if (x.readyState !== 4 || !x.responseText || !x.responseText.trim()) return;
+                var lines = x.responseText.split("\n");
+                var clear = new XMLHttpRequest(); clear.open("PUT", "file:///tmp/homepad/cmd"); clear.send("");
+                for (var i = 0; i < lines.length; i++) if (lines[i].trim()) root.runCmd(lines[i]);
+            };
+            x.open("GET", "file:///tmp/homepad/cmd"); x.send();
         }
     }
 

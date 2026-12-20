@@ -3,12 +3,13 @@
 
 Reads `homepad_album_key` and `homepad_photos_dir` from /config/secrets.yaml.
 For each photo in the album it downloads Apple's medium JPEG (~2048 px), crops it to the tablet's landscape
-shape (1872x1404) around the busiest part of the picture, fades the bottom into white paper, converts it to the
+shape (1872x1404) around the faces it finds (homepad_faces.py; else the busiest part of the picture), fades the bottom into white paper, converts it to the
 reMarkable's 16 greys with Floyd-Steinberg dithering and saves a 4-bit PNG in
 /config/www/homepad/<photos_dir>/<id>.png, plus index.json. Photos removed from the album are deleted.
 The folder name is random and kept in secrets because /local/ is served without a login.
 
-Runs from shell_command (60 s limit), so it stops after ~45 s and picks up the rest next time.
+Runs detached from shell_command (which has a 60 s limit) with a lock, so only one copy runs; it stops after
+~10 min and picks up the rest next time. Output goes to /tmp/homepad_photos.log.
 Prints a JSON summary.
 """
 import io, json, os, re, sys, time, urllib.parse, urllib.request
@@ -16,11 +17,12 @@ import io, json, os, re, sys, time, urllib.parse, urllib.request
 from PIL import Image, ImageFilter, ImageOps, ImageStat
 
 T0 = time.time()
-BUDGET = float(os.environ.get("HOMEPAD_PHOTOS_BUDGET", "45"))
+BUDGET = float(os.environ.get("HOMEPAD_PHOTOS_BUDGET", "600"))
 W, H = 1872, 1404              # landscape, device pixels
-FADE_START, FADE_END = 0.72, 0.87  # fraction of height: photo → white paper
+FADE_START, FADE_END = 0.66, 0.80  # fraction of height: photo → white paper (HomePad's info band sits below)
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
 CK = "https://ckdatabasews.icloud.com"
+VERSION = 3  # bump when the processing changes, so existing photos are redone
 
 
 def secret(name):
@@ -89,6 +91,70 @@ def album(key):
     return photos
 
 
+def face_crop(img, fs):
+    """Crop so the faces found (with room for hair and chin) sit above the fade; None if no faces.
+
+    Tries the largest window and two zoomed-in ones. Each face counts by its area times how much of its head stays
+    inside the crop and above the fade; heads cut off at the top count against. A little picture detail and
+    centring break ties, and a small zoom is allowed when it loses nothing."""
+    if not fs:
+        return None
+    ratio = W / H
+    fullw, fullh = (round(img.height * ratio), img.height) if img.width / img.height > ratio else (img.width, round(img.width / ratio))
+    clear = FADE_START + 0.02
+    heads = [(f[0] - 0.1 * f[2], f[1] - 0.45 * f[3], f[0] + 1.1 * f[2], f[1] + 1.15 * f[3], f[2] * f[3]) for f in fs]
+    total = sum(h[4] for h in heads)
+    fx = sum((h[0] + h[2]) / 2 * h[4] for h in heads) / total
+
+    def overlap(a0, a1, b0, b1):
+        return max(0.0, min(a1, b1) - max(a0, b0)) / (a1 - a0)
+
+    best = None
+    # zoom > 1 is wider than the photo (tall portraits): the sides become paper, faded into the picture
+    for zoom, bonus in ((1.0, 0.0), (0.87, 0.02), (0.76, 0.035), (1.2, -0.06), (1.45, -0.12)):
+        cw, ch = round(fullw * zoom), round(fullh * zoom)
+        if ch > img.height:
+            continue
+        lo, hi = min(0, img.width - cw), max(0, img.width - cw)
+        for x in range(lo, hi + 1, max(1, (hi - lo) // 24 or 1)):
+            for y in range(0, img.height - ch + 1, max(1, (img.height - ch) // 32 or 1)):
+                s = 0.0
+                for x0, y0, x1, y1, a in heads:
+                    hf = overlap(x0, x1, x, x + cw)
+                    vf = overlap(y0, y1, y, y + ch * clear)
+                    cut = overlap(y0, y1, -1e9, y)
+                    s += a * hf * (vf - 1.5 * cut)
+                s /= total
+                if s > 0.97:
+                    s += bonus
+                s -= 0.1 * abs(fx - (x + cw / 2)) / cw
+                if best is None or s > best[0]:
+                    best = (s, x, y, cw, ch)
+    _, x, y, cw, ch = best
+    if x >= 0 and x + cw <= img.width:
+        return img.crop((x, y, x + cw, y + ch))
+    out = Image.new("RGB", (cw, ch), "white")
+    part = img.crop((max(0, x), y, min(img.width, x + cw), y + ch))
+    out.paste(part, (max(0, -x), 0))
+    # fade the photo's left/right edges into the paper
+    edge = max(1, round(cw * 0.07))
+    m = Image.new("L", (cw, 1), 255)
+    for i in range(part.width):
+        d = min(i if x < 0 else 1e9, part.width - 1 - i if x + cw > img.width else 1e9)
+        t = min(1.0, d / edge)
+        m.putpixel((max(0, -x) + i, 0), round(255 * (1 - t * t * (3 - 2 * t))))
+    return Image.composite(Image.new("RGB", (cw, ch), "white"), out, m.resize((cw, ch)))
+
+
+def find_faces(img):
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import homepad_faces
+        return homepad_faces.faces(img)
+    except Exception:   # numpy missing or the cascade unreadable: fall back to the detail-based crop
+        return []
+
+
 def best_crop(img):
     """Pick a W:H window whose top part (above the fade) holds the most detail.
 
@@ -146,7 +212,8 @@ def convert(data, p):
     img = ImageOps.exif_transpose(img)
     if p["fromMaster"] and not had_exif and p["orientation"] in ORIENT:
         img = img.transpose(ORIENT[p["orientation"]])
-    img = best_crop(img.convert("RGB")).resize((W, H), Image.LANCZOS)
+    img = img.convert("RGB")
+    img = (face_crop(img, find_faces(img)) or best_crop(img)).resize((W, H), Image.LANCZOS)
     g = ImageOps.autocontrast(ImageOps.grayscale(img), cutoff=0.5)
     g = g.filter(ImageFilter.UnsharpMask(radius=2, percent=60, threshold=2))
     g = Image.composite(Image.new("L", (W, H), 255), g, fade_mask())
@@ -154,6 +221,13 @@ def convert(data, p):
 
 
 def main():
+    import fcntl
+    lock = open("/tmp/homepad_photos.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print(json.dumps({"skipped": "already running"}))
+        return
     key = secret("homepad_album_key")
     outdir = os.path.join("/config/www/homepad", secret("homepad_photos_dir"))
     os.makedirs(outdir, exist_ok=True)
@@ -169,10 +243,12 @@ def main():
         fn = re.sub(r"[^A-Za-z0-9_-]", "_", p["id"]) + ".png"
         path = os.path.join(outdir, fn)
         prev = old.get(p["id"])
-        if prev and prev.get("check") == p["check"] and os.path.exists(path):
+        if prev and prev.get("check") == p["check"] and prev.get("v") == VERSION and os.path.exists(path):
             keep.append(prev)
             continue
         if time.time() - T0 > BUDGET:
+            if prev and os.path.exists(path):
+                keep.append(prev)   # not redone yet: keep showing the old version
             continue
         try:
             req = urllib.request.Request(p["url"], headers={"User-Agent": UA})
@@ -180,7 +256,7 @@ def main():
                 data = r.read()
             convert(data, p).save(path + ".tmp", "PNG", bits=4)
             os.replace(path + ".tmp", path)
-            keep.append({"id": p["id"], "file": fn, "check": p["check"], "taken": p["taken"], "added": p["added"]})
+            keep.append({"id": p["id"], "file": fn, "check": p["check"], "v": VERSION, "taken": p["taken"], "added": p["added"]})
             made += 1
         except Exception as e:  # keep going; try again next run
             errors.append(f"{p['id'][:8]}: {e}")
