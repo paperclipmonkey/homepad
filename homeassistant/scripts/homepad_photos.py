@@ -20,9 +20,11 @@ T0 = time.time()
 BUDGET = float(os.environ.get("HOMEPAD_PHOTOS_BUDGET", "600"))
 W, H = 1872, 1404              # landscape, device pixels
 FADE_START, FADE_END = 0.66, 0.80  # fraction of height: photo → white paper (HomePad's info band sits below)
+PW, PH = 1200, 1600            # portrait version for the iPad dashboard (colour JPEG)
+P_FADE_START, P_FADE_END = 0.62, 0.74
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
 CK = "https://ckdatabasews.icloud.com"
-VERSION = 3  # bump when the processing changes, so existing photos are redone
+VERSION = 5  # bump when the processing changes, so existing photos are redone
 
 
 def secret(name):
@@ -91,7 +93,7 @@ def album(key):
     return photos
 
 
-def face_crop(img, fs):
+def face_crop(img, fs, ratio=None, fade_start=None):
     """Crop so the faces found (with room for hair and chin) sit above the fade; None if no faces.
 
     Tries the largest window and two zoomed-in ones. Each face counts by its area times how much of its head stays
@@ -99,9 +101,9 @@ def face_crop(img, fs):
     centring break ties, and a small zoom is allowed when it loses nothing."""
     if not fs:
         return None
-    ratio = W / H
+    ratio = ratio or W / H
     fullw, fullh = (round(img.height * ratio), img.height) if img.width / img.height > ratio else (img.width, round(img.width / ratio))
-    clear = FADE_START + 0.02
+    clear = (fade_start or FADE_START) + 0.02
     heads = [(f[0] - 0.1 * f[2], f[1] - 0.45 * f[3], f[0] + 1.1 * f[2], f[1] + 1.15 * f[3], f[2] * f[3]) for f in fs]
     total = sum(h[4] for h in heads)
     fx = sum((h[0] + h[2]) / 2 * h[4] for h in heads) / total
@@ -155,7 +157,7 @@ def find_faces(img):
         return []
 
 
-def best_crop(img):
+def best_crop(img, ratio=None, fade=None):
     """Pick a W:H window whose top part (above the fade) holds the most detail.
 
     Tries the largest window and two slightly zoomed-in ones, sliding each across the picture; the score is the
@@ -164,9 +166,9 @@ def best_crop(img):
     small.thumbnail((240, 240))
     edges = ImageOps.grayscale(small).filter(ImageFilter.FIND_EDGES)
     sw, sh = edges.size
-    ratio = W / H
+    ratio = ratio or W / H
     fullw, fullh = (round(sh * ratio), sh) if sw / sh > ratio else (sw, round(sw / ratio))
-    visible = (FADE_START + FADE_END) / 2
+    visible = sum(fade or (FADE_START, FADE_END)) / 2
     best = None
     for zoom, penalty in ((1.0, 1.0), (0.87, 0.93), (0.76, 0.86)):
         cw, ch = round(fullw * zoom), round(fullh * zoom)
@@ -192,32 +194,43 @@ ORIENT = {2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180, 4: 
 _pal = Image.new("P", (1, 1))
 _pal.putpalette(sum([[v, v, v] for v in (round(i * 255 / 15) for i in range(16))], []) + [0] * (240 * 3))
 
-_mask = None
+_masks = {}
 
 
-def fade_mask():
-    global _mask
-    if _mask is None:
-        col = Image.new("L", (1, H))
-        for y in range(H):
-            t = min(max((y / H - FADE_START) / (FADE_END - FADE_START), 0), 1)
+def fade_mask(w=W, h=H, fs=FADE_START, fe=FADE_END):
+    if (w, h, fs, fe) not in _masks:
+        col = Image.new("L", (1, h))
+        for y in range(h):
+            t = min(max((y / h - fs) / (fe - fs), 0), 1)
             col.putpixel((0, y), round(255 * t * t * (3 - 2 * t)))
-        _mask = col.resize((W, H))
-    return _mask
+        _masks[(w, h, fs, fe)] = col.resize((w, h))
+    return _masks[(w, h, fs, fe)]
 
 
-def convert(data, p):
+def convert(data, p, cache=None):
+    """Returns (tablet PNG, colour landscape JPEG, colour portrait JPEG). cache: check -> faces found before."""
     img = Image.open(io.BytesIO(data))
     had_exif = img.getexif().get(0x0112) not in (None, 1)
     img = ImageOps.exif_transpose(img)
     if p["fromMaster"] and not had_exif and p["orientation"] in ORIENT:
         img = img.transpose(ORIENT[p["orientation"]])
     img = img.convert("RGB")
-    img = (face_crop(img, find_faces(img)) or best_crop(img)).resize((W, H), Image.LANCZOS)
+    key = p.get("check")
+    if cache is not None and key in cache:
+        fs = [tuple(f) for f in cache[key]]
+    else:
+        fs = find_faces(img)
+        if cache is not None and key:
+            cache[key] = [list(f) for f in fs]
+    src = img
+    img = (face_crop(src, fs) or best_crop(src)).resize((W, H), Image.LANCZOS)
+    port = (face_crop(src, fs, PW / PH, P_FADE_START) or best_crop(src, PW / PH, (P_FADE_START, P_FADE_END))).resize((PW, PH), Image.LANCZOS)
+    port = Image.composite(Image.new("RGB", (PW, PH), "white"), port, fade_mask(PW, PH, P_FADE_START, P_FADE_END))
     g = ImageOps.autocontrast(ImageOps.grayscale(img), cutoff=0.5)
     g = g.filter(ImageFilter.UnsharpMask(radius=2, percent=60, threshold=2))
     g = Image.composite(Image.new("L", (W, H), 255), g, fade_mask())
-    return g.convert("RGB").quantize(palette=_pal, dither=Image.Dither.FLOYDSTEINBERG)
+    colour = Image.composite(Image.new("RGB", (W, H), "white"), img, fade_mask())
+    return g.convert("RGB").quantize(palette=_pal, dither=Image.Dither.FLOYDSTEINBERG), colour, port
 
 
 def main():
@@ -237,6 +250,11 @@ def main():
     except Exception:
         old = {}
 
+    faces_path = os.path.join(outdir, "faces.json")
+    try:
+        faces = json.load(open(faces_path))
+    except Exception:
+        faces = {}
     photos = album(key)
     keep, made, errors = [], 0, []
     for p in sorted(photos, key=lambda p: p.get("added") or 0, reverse=True):
@@ -254,19 +272,27 @@ def main():
             req = urllib.request.Request(p["url"], headers={"User-Agent": UA})
             with urllib.request.urlopen(req, timeout=20) as r:
                 data = r.read()
-            convert(data, p).save(path + ".tmp", "PNG", bits=4)
+            png, jpg, jpgp = convert(data, p, faces)
+            png.save(path + ".tmp", "PNG", bits=4)
             os.replace(path + ".tmp", path)
-            keep.append({"id": p["id"], "file": fn, "check": p["check"], "v": VERSION, "taken": p["taken"], "added": p["added"]})
+            jpg.save(path[:-4] + ".jpg.tmp", "JPEG", quality=82, optimize=True, progressive=True)
+            os.replace(path[:-4] + ".jpg.tmp", path[:-4] + ".jpg")
+            jpgp.save(path[:-4] + "-p.jpg.tmp", "JPEG", quality=82, optimize=True, progressive=True)
+            os.replace(path[:-4] + "-p.jpg.tmp", path[:-4] + "-p.jpg")
+            keep.append({"id": p["id"], "file": fn, "jpg": fn[:-4] + ".jpg", "jpgp": fn[:-4] + "-p.jpg", "check": p["check"], "v": VERSION, "taken": p["taken"], "added": p["added"]})
             made += 1
         except Exception as e:  # keep going; try again next run
             errors.append(f"{p['id'][:8]}: {e}")
 
-    ids = {p["file"] for p in keep}
+    ids = {p["file"] for p in keep} | {p.get("jpg") for p in keep} | {p.get("jpgp") for p in keep}
     removed = 0
     for f in os.listdir(outdir):
-        if f.endswith(".png") and f not in ids:
+        if (f.endswith(".png") or f.endswith(".jpg")) and f not in ids:
             os.remove(os.path.join(outdir, f))
             removed += 1
+    checks = {p.get("check") for p in photos}
+    json.dump({k: v for k, v in faces.items() if k in checks}, open(faces_path + ".tmp", "w"))
+    os.replace(faces_path + ".tmp", faces_path)
     tmp = idx_path + ".tmp"
     json.dump({"updated": int(time.time()), "size": [W, H], "photos": keep}, open(tmp, "w"))
     os.replace(tmp, idx_path)

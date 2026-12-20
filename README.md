@@ -136,6 +136,13 @@ The Cinema and Buses tabs need a little Home Assistant config. Copy the files yo
   `/local/homepad/<that name>/`. Videos are skipped. The script reads Apple's public web API for shared albums,
   which isn't documented and could change.
 
+- **`www/homepad-frame-card.js`** (optional): the same photo frame for a Home Assistant dashboard (tablet or iPad,
+  in colour). Copy it to `/config/www/homepad-frame/`, add it as a dashboard resource
+  (`/local/homepad-frame/homepad-frame-card.js`, JavaScript module), then add a panel view with
+  `type: custom:homepad-frame-card`, `photos: /local/homepad/<that name>/` and optionally `weather`, `buses`, `bins`,
+  `cat_flap`, `tap_path` (where a tap goes) and `minutes`. The sync script saves landscape and portrait colour
+  versions; the card picks whichever fits the screen. Swipe for the next or previous photo.
+
 ## Try it on a computer
 
 You can see exactly how your config will look before it goes near the tablet:
