@@ -14,7 +14,10 @@ Rectangle {
     // ---------- settings (loaded from the app folder, outside resources.rcc) ----------
     property string appDir: "file:///home/root/xovi/exthome/appload/homepad/"   // the preview script points this elsewhere
     property var cfg: cfgLoader.item
-    Loader { id: cfgLoader; source: root.appDir + "config.qml" }
+    // the ?t= makes AppLoad → Reload read config.qml afresh: the QML engine caches components by URL, so without it a
+    // reload picked up new code but kept the old settings
+    readonly property double loadStamp: Date.now()
+    Loader { id: cfgLoader; source: root.appDir + "config.qml?t=" + root.loadStamp }
 
     property var states: ({})          // entity_id -> state object
     property string status: "Connecting…"
