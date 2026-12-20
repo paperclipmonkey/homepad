@@ -132,9 +132,12 @@ class HomepadFrameCard extends HTMLElement {
       this._frame.classList.toggle("portrait", portrait);
       if (this._entries && this._entries.length) this._show(this._idx);
     }
-    // landscape: 4:3 photo, white from 80 %; portrait: 3:4 photo, white from 74 %, info in two rows
-    const imgH = portrait ? W * 4 / 3 : W * 0.75;
-    const white = portrait ? 0.74 : 0.80;
+    // landscape photo: 4:3, white from 80 %; portrait photo: 3:4, white from 74 %. Portrait screens stack the info
+    // in two rows. Go by the photo actually loaded (a portrait screen falls back to the landscape photo if needed).
+    const img = this._curImg;
+    const tall = img && img.naturalWidth ? img.naturalHeight > img.naturalWidth : portrait;
+    const imgH = tall ? W * 4 / 3 : W * 0.75;
+    const white = tall ? 0.74 : 0.80;
     const band = portrait ? Math.max(320, Math.min(H * 0.37, 470)) : Math.max(150, Math.min(H * 0.24, 260));
     let top = Math.min(0, (H - band) - white * imgH);
     if (top + imgH < H - band) top = H - band - imgH;   // never leave a gap above the band
@@ -164,6 +167,8 @@ class HomepadFrameCard extends HTMLElement {
     const back = this._imgs[1 - this._front];
     const url = this._url(this._idx);
     back.onload = () => {
+      this._curImg = back;
+      this._layout();
       back.classList.add("on");
       this._imgs[this._front].classList.remove("on");
       this._front = 1 - this._front;
