@@ -238,6 +238,116 @@ Rectangle {
         return b === undefined || b === null ? 100 : Math.max(1, Math.round(b / 2.55));
     }
 
+    // controls shared by the Rooms page and the Cinema tab:
+    // entity = toggle; entities = toggle together (any on → all off); action = script/scene (shown "on" while every
+    // state in onWhen matches); scenes = a row of scene buttons (see tapScene)
+    function itemOn(m) {
+        if (m.onWhen) return Object.keys(m.onWhen).every(function (e) { return stateOf(e) === m.onWhen[e]; });
+        if (m.entities) return m.entities.some(function (e) { return isOn(e); });
+        return m.entity ? isOn(m.entity) : false;
+    }
+    function itemTap(m) {
+        if (m.action) return tap({ action: m.action, name: m.name });
+        if (m.entities) { var on = itemOn(m); return tap({ all_off: on ? m.entities : null, all_on: on ? null : m.entities, name: m.name }); }
+        return tap({ entity: m.entity, name: m.name });
+    }
+    function itemState(m) {
+        if (m.entity && stateOf(m.entity) === "unavailable") return "offline";
+        if (m.action && !m.onWhen) return m.hint || "";
+        var on = itemOn(m);
+        if (on && m.entity && m.entity.indexOf("light.") === 0) { var b = brightness(m.entity); if (b > 0 && b < 100) return b + "%"; }
+        return on ? (m.onText || "On") : (m.offText || "Off");
+    }
+    // a room's sensor line: plain text, never a control. kind door → "Window shut/open"; power → "<label> running"
+    // (hidden when idle); otherwise "<label> <value>" (label optional)
+    function sensorText(x) {
+        var v = stateOf(x.entity);
+        if (v === "unavailable" || v === "unknown" || v === "") return "";
+        if (x.kind === "door") return (x.label || x.name) + (v === "on" ? " open" : " shut");
+        if (x.kind === "power") return statusAlert(x) ? (x.label || x.name) + " running" : "";
+        if (x.kind === "media") return (x.label || "TV") + " " + statusText(x);
+        var t = statusText(x);
+        return x.after ? t + " " + x.after : (x.label ? x.label + " " + t : t);
+    }
+    // summary figures across the top of the Rooms page: [big, small]
+    function summaryFig(x) {
+        if (x.kind === "lights") {
+            var ids = x.entities || [], n = ids.filter(function (e) { return isOn(e); }).length;
+            return [n === 0 ? "All off" : n + (n === 1 ? " light" : " lights"), n === 0 ? "lights" : "on"];
+        }
+        if (x.kind === "doors") {
+            var open = (x.entities || []).filter(function (d) { return stateOf(d.entity) === "on"; });
+            return open.length ? [open[0].name, open.length > 1 ? "and " + (open.length - 1) + " more open" : "is open"] : ["Shut", "doors & windows"];
+        }
+        if (x.kind === "bins") {
+            var bd = binDays(); if (!bd.length) return ["—", "bins"];
+            var d = bd[0].days;
+            return [d === 0 ? "Today" : d === 1 ? "Tonight" : Qt.formatDate(bd[0].date, "dddd"), "bins: " + bd[0].what];
+        }
+        if (x.kind === "weather") {
+            var w = x.entity || (cfg.today && cfg.today.weather);
+            if (!w || !states[w]) return ["—", "outside"];
+            return [Math.round(attr(w, "temperature")) + "°", "outside, " + shortCondition(stateOf(w))];
+        }
+        return [statusText(x), x.name || ""];
+    }
+    property bool menuOpen: false
+
+    // sparklines: last 24 h of each room sensor marked spark: true, ~48 points each
+    property var sparks: ({})
+    function refreshSparks() {
+        if (!cfg || !cfg.rooms) return;
+        var ids = [];
+        cfg.rooms.forEach(function (r) { (r.sensors || []).forEach(function (x) { if (x.spark && ids.indexOf(x.entity) < 0) ids.push(x.entity); }); });
+        if (!ids.length) return;
+        var t0 = Date.now() - 24 * 3600 * 1000;
+        api("GET", "/api/history/period/" + new Date(t0).toISOString() + "?filter_entity_id=" + ids.join(",") + "&minimal_response&no_attributes", null, function (r) {
+            var out = {};
+            (r || []).forEach(function (rows) {
+                if (!rows.length) return;
+                var id = rows[0].entity_id, buckets = [];
+                for (var i = 0; i < rows.length; i++) {
+                    var v = Number(rows[i].state); if (isNaN(v)) continue;
+                    var b = Math.min(47, Math.floor((new Date(rows[i].last_changed).getTime() - t0) / (1800 * 1000)));
+                    if (b < 0) b = 0;
+                    buckets[b] = v;            // last value in each half hour
+                }
+                var pts = [], last = null;
+                for (var k = 0; k < 48; k++) { if (buckets[k] !== undefined) last = buckets[k]; if (last !== null) pts.push(last); }
+                out[id] = pts;
+            });
+            root.sparks = out;
+        });
+    }
+    Timer { interval: 15 * 60000; running: !!(cfg && cfg.rooms); repeat: true; triggeredOnStart: true; onTriggered: root.refreshSparks() }
+
+    // scene tiles: { name, scenes: [{name, scene} | {name, off: true}], lights: [...], select: input_select, script }
+    property var sceneChosen: ({})          // name → scene tapped just now, until the select catches up
+    function activeScene(t) {
+        var anyOn = (t.lights || []).some(function (e) { return isOn(e); });
+        if (!anyOn) return "";
+        var cur = sceneChosen[t.name] || (t.select ? stateOf(t.select) : "");
+        for (var i = 0; i < t.scenes.length; i++) if (t.scenes[i].scene && t.scenes[i].scene === cur) return t.scenes[i].name;
+        return "";
+    }
+    function sceneOn(t, s) {
+        if (s.off) return !(t.lights || []).some(function (e) { return isOn(e); });
+        return activeScene(t) === s.name;
+    }
+    function tapScene(t, s) {
+        var c = Object.assign({}, sceneChosen), p = Object.assign({}, pending);
+        if (s.off) {
+            api("POST", "/api/services/homeassistant/turn_off", { entity_id: t.lights });
+            for (var i = 0; i < t.lights.length; i++) p[t.lights[i]] = "off";
+        } else {
+            api("POST", "/api/services/script/turn_on", { entity_id: t.script || "script.kitchen_scene", variables: { scene: s.scene } });
+            c[t.name] = s.scene; if (t.lights.length) p[t.lights[0]] = "on";
+        }
+        sceneChosen = c; pending = p; soon.restart();
+        sceneClear.restart();
+    }
+    Timer { id: sceneClear; interval: 8000; onTriggered: root.sceneChosen = ({}) }
+
     function tap(t) {
         if (t.action) {                                    // run a script / scene / button
             var dom = t.action.split(".")[0];
@@ -245,6 +355,11 @@ Rectangle {
             api("POST", "/api/services/" + dom + "/" + svc, { entity_id: t.action });
             showFlash("Done · " + t.name);
             return;
+        }
+        if (t.all_on) {
+            api("POST", "/api/services/homeassistant/turn_on", { entity_id: t.all_on });
+            var p2 = Object.assign({}, pending); for (var j = 0; j < t.all_on.length; j++) p2[t.all_on[j]] = "on"; pending = p2;
+            soon.restart(); return;
         }
         if (t.all_off) {
             api("POST", "/api/services/homeassistant/turn_off", { entity_id: t.all_off });
@@ -640,8 +755,8 @@ Rectangle {
         photoIdx++;
         photoUrl = cfg.url + frameCfg.photos + photos[photoIdx];
     }
-    function startFrame() {
-        if (!frameCfg || framing || page === "cinema" || showOffline) return;
+    function startFrame(manual) {
+        if (!frameCfg || framing || (!manual && (page === "cinema" || showOffline))) return;
         framing = true;
         refreshToday(); refreshFlap();
         if (photos.length) nextPhoto(); else loadPhotos(nextPhoto);
@@ -678,7 +793,24 @@ Rectangle {
             id: header
             x: root.pad; y: root.pad; width: view.width - 2 * root.pad; height: 120
             Text { text: root.page === "today" ? Qt.formatDate(clock.now, "dddd d MMMM") : root.page === "cinema" && root.cin ? (root.cin.title || "Cinema room") : root.page === "buses" && root.bus ? (root.bus.title || "Buses") : (cfg ? cfg.title : "Home"); font.pixelSize: root.page === "today" ? 66 : 84; font.bold: true; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter }
+            Rectangle {   // open the photo frame now (old header button; the ⋯ menu has it now)
+                visible: false
+                anchors.right: rotateBtn.left; anchors.rightMargin: 24; anchors.verticalCenter: parent.verticalCenter
+                width: 92; height: 92; radius: 46; border.width: 3
+                Canvas {   // a little framed picture: border, sun, hill
+                    anchors.centerIn: parent; width: 54; height: 44
+                    onPaint: {
+                        var c = getContext("2d"); c.reset(); c.strokeStyle = "black"; c.fillStyle = "black"; c.lineWidth = 4;
+                        c.strokeRect(2, 2, 50, 40);
+                        c.beginPath(); c.arc(38, 14, 5, 0, 2 * Math.PI); c.fill();
+                        c.beginPath(); c.moveTo(4, 40); c.lineTo(20, 20); c.lineTo(32, 32); c.lineTo(38, 26); c.lineTo(50, 40); c.closePath(); c.fill();
+                    }
+                }
+                MouseArea { anchors.fill: parent; onClicked: root.startFrame(true) }
+            }
             Rectangle {   // rotate between portrait and landscape
+                id: rotateBtn
+                visible: false
                 anchors.right: timeCol.left; anchors.rightMargin: 40; anchors.verticalCenter: parent.verticalCenter
                 width: 92; height: 92; radius: 46; border.width: 3
                 Image { anchors.centerIn: parent; width: 60; height: 60; source: "qrc:/ui/icons/rotate.png"; smooth: true }
@@ -693,10 +825,126 @@ Rectangle {
         }
         Rectangle { id: rule; x: root.pad; y: header.y + header.height + root.gap; width: header.width; height: 4; color: "black" }
 
+        // ================= ROOMS (Home, when cfg.rooms is set) =================
+        // summary figures (plain text), then each room: name, sensor line (plain text), controls (filled = tappable)
+        Flickable {
+            id: roomsPage
+            visible: root.page === "home" && !!(cfg && cfg.rooms)
+            x: root.pad; y: rule.y + rule.height + 24
+            width: header.width; height: tabBar.y - y - 20
+            contentHeight: roomsCol.height; clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            Column {
+                id: roomsCol
+                width: parent.width; spacing: 24
+                Row {      // summary
+                    width: parent.width
+                    visible: !!(cfg && cfg.summary)
+                    Repeater {
+                        model: cfg && cfg.summary ? cfg.summary : []
+                        Item {
+                            width: roomsCol.width / cfg.summary.length; height: 96
+                            property var f: root.summaryFig(modelData)
+                            Rectangle { visible: index > 0; width: 2; height: parent.height - 8; anchors.verticalCenter: parent.verticalCenter; color: "#bbb" }
+                            Column {
+                                x: index > 0 ? 24 : 0; anchors.verticalCenter: parent.verticalCenter; width: parent.width - x - 8
+                                Text { text: f[0]; font.pixelSize: 44; font.bold: true; elide: Text.ElideRight; width: parent.width }
+                                Text { text: f[1]; font.pixelSize: 23; color: "#555"; elide: Text.ElideRight; width: parent.width }
+                            }
+                        }
+                    }
+                }
+                Repeater {
+                    model: cfg && cfg.rooms ? cfg.rooms : []
+                    Column {
+                        id: roomBox
+                        property var r: modelData
+                        width: roomsCol.width; spacing: 12
+                        Text { text: r.name; font.pixelSize: 42; font.bold: true }
+                        Flow {     // sensors: plain text, not buttons
+                            width: parent.width; spacing: 36
+                            visible: !!r.sensors
+                            Repeater {
+                                model: r.sensors || []
+                                Row {
+                                    property string t: root.sensorText(modelData)
+                                    property var pts: modelData.spark ? (root.sparks[modelData.entity] || []) : []
+                                    visible: t !== ""; spacing: 12
+                                    Text {
+                                        text: parent.t; font.pixelSize: 27; color: "#333"; anchors.verticalCenter: parent.verticalCenter
+                                        font.bold: modelData.kind !== "power" && root.statusAlert(modelData)
+                                    }
+                                    Canvas {     // last 24 h, now at the right
+                                        visible: parent.pts.length > 1; width: 130; height: 36; anchors.verticalCenter: parent.verticalCenter
+                                        property var pts: parent.pts
+                                        onPtsChanged: requestPaint()
+                                        onPaint: {
+                                            var c = getContext("2d"); c.reset();
+                                            var p = pts; if (p.length < 2) return;
+                                            var lo = Math.min.apply(null, p), hi = Math.max.apply(null, p);
+                                            if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
+                                            c.strokeStyle = "black"; c.lineWidth = 3; c.lineJoin = "round"; c.beginPath();
+                                            for (var i = 0; i < p.length; i++) {
+                                                var x = 2 + (width - 10) * i / (p.length - 1), y = 4 + (height - 8) * (1 - (p[i] - lo) / (hi - lo));
+                                                if (i) c.lineTo(x, y); else c.moveTo(x, y);
+                                            }
+                                            c.stroke();
+                                            c.fillStyle = "black"; c.beginPath(); c.arc(2 + (width - 10), 4 + (height - 8) * (1 - (p[p.length - 1] - lo) / (hi - lo)), 4, 0, 2 * Math.PI); c.fill();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Item { width: 1; height: 4 }
+                        Flow {
+                            width: parent.width; spacing: 16
+                            readonly property int cols: root.land ? 4 : 3
+                            readonly property int pillW: Math.floor((width - (cols - 1) * spacing) / cols)
+                            Repeater {
+                                model: r.controls || []
+                                Item {
+                                    property var m: modelData
+                                    width: m.scenes ? roomBox.width : parent.pillW
+                                    height: m.scenes ? 88 : 100
+                                    // a row of scenes (e.g. Kitchen: Bright, Cosy, Dinner, Off)
+                                    Row {
+                                        visible: !!m.scenes; spacing: 16; anchors.fill: parent
+                                        Repeater {
+                                            model: m.scenes || []
+                                            Rectangle {
+                                                property bool active: root.sceneOn(m, modelData)
+                                                width: Math.floor((roomBox.width - (m.scenes.length - 1) * 16) / m.scenes.length); height: 92; radius: 24
+                                                color: active ? "black" : "#e6e6e6"
+                                                Text { anchors.centerIn: parent; text: modelData.name; font.pixelSize: 31; font.bold: true; color: parent.active ? "white" : "black" }
+                                                MouseArea { anchors.fill: parent; onClicked: root.tapScene(m, modelData) }
+                                            }
+                                        }
+                                    }
+                                    // a single control
+                                    Rectangle {
+                                        visible: !m.scenes; anchors.fill: parent; radius: 24
+                                        property bool on: root.itemOn(m)
+                                        property bool offline: m.entity ? root.stateOf(m.entity) === "unavailable" : false
+                                        color: on ? "black" : "#e6e6e6"; opacity: offline ? 0.5 : 1
+                                        Column {
+                                            x: 26; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 40; spacing: 2
+                                            Text { text: m.name; font.pixelSize: 30; font.bold: true; color: parent.parent.on ? "white" : "black"; elide: Text.ElideRight; width: parent.width }
+                                            Text { text: root.itemState(m); font.pixelSize: 24; color: parent.parent.on ? "#ddd" : "#555"; elide: Text.ElideRight; width: parent.width; visible: text !== "" }
+                                        }
+                                        MouseArea { anchors.fill: parent; enabled: !parent.offline; onClicked: root.itemTap(m) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // ================= HOME PAGE =================
         Flow {
             id: homePage
-            visible: root.page === "home"
+            visible: root.page === "home" && !(cfg && cfg.rooms)
             x: root.pad; y: rule.y + rule.height + root.gap
             width: header.width
             spacing: root.gap
@@ -741,10 +989,13 @@ Rectangle {
                         id: tile
                         property var t: modelData
                         property bool dimmer: !!t.dimmer
-                        property bool on: t.entity ? isOn(t.entity) : false
+                        // scenes: a whole-row tile with a button per scene, e.g. the kitchen (see sceneOn / tapScene)
+                        property bool scenes: !!t.scenes
+                        property bool wideHead: dimmer || scenes        // name beside the badge, controls along the bottom
+                        property bool on: t.entity ? isOn(t.entity) : scenes ? (t.lights || []).some(function (e) { return isOn(e); }) : false
                         property bool offline: t.entity ? (stateOf(t.entity) === "unavailable") : false
                         property int bri: dimmer ? brightness(t.entity) : 0
-                        property bool inverted: on && !dimmer          // black tile when switched on
+                        property bool inverted: on && !wideHead        // black tile when switched on
                         readonly property string icon: t.icon || guessIcon(t)
                         width: t.wide ? tiles.width : tiles.tileW
                         height: 190
@@ -758,11 +1009,11 @@ Rectangle {
                             id: badge
                             visible: tile.icon !== ""
                             x: 24; y: 24; width: 72; height: 72; radius: 36
-                            color: tile.inverted ? "white" : (tile.dimmer && tile.on ? "black" : "#e6e6e6")
+                            color: tile.inverted ? "white" : (tile.wideHead && tile.on ? "black" : "#e6e6e6")
                             opacity: tile.offline ? 0.45 : 1
                             Image {
                                 anchors.centerIn: parent; width: 48; height: 48; smooth: true
-                                source: tile.icon ? "qrc:/ui/tile/" + tile.icon + "-" + (tile.dimmer && tile.on ? "white" : "dark") + ".png" : ""
+                                source: tile.icon ? "qrc:/ui/tile/" + tile.icon + "-" + (tile.wideHead && tile.on ? "white" : "dark") + ".png" : ""
                             }
                         }
                         // state, top-right (level of the slider for dimmers)
@@ -771,16 +1022,17 @@ Rectangle {
                             anchors.verticalCenter: badge.verticalCenter
                             text: tile.offline ? "Offline"
                                   : tile.dimmer ? (track.shown > 0 ? track.shown + "%" : "Off")
+                                  : tile.scenes ? (tile.on ? (root.activeScene(t) || "On") : "Off")
                                   : t.action || t.all_off ? (t.hint || "")
                                   : (tile.on ? "On" : "Off")
-                            font.pixelSize: 28; font.bold: tile.on || tile.dimmer
+                            font.pixelSize: 28; font.bold: tile.on || tile.wideHead
                             color: tile.inverted ? "white" : (tile.offline ? "#999" : "#444")
                         }
                         // name: bottom-left, or beside the badge on a dimmer (the slider sits at the bottom)
                         Text {
-                            x: tile.dimmer ? badge.x + badge.width + 18 : 26
-                            y: tile.dimmer ? badge.y + (badge.height - height) / 2 : parent.height - height - 22
-                            width: tile.dimmer ? parent.width - x - 100 : parent.width - 52
+                            x: tile.wideHead ? badge.x + badge.width + 18 : 26
+                            y: tile.wideHead ? badge.y + (badge.height - height) / 2 : parent.height - height - 22
+                            width: tile.wideHead ? parent.width - x - 200 : parent.width - 52
                             text: t.name; font.pixelSize: 34; font.bold: true; elide: Text.ElideRight
                             fontSizeMode: Text.HorizontalFit; minimumPixelSize: 26
                             color: tile.inverted ? "white" : (tile.offline ? "#999" : "black")
@@ -789,7 +1041,25 @@ Rectangle {
                         MouseArea {
                             anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
                             height: tile.dimmer ? 104 : parent.height
-                            enabled: !tile.offline; onClicked: tap(tile.t)
+                            enabled: !tile.offline && !tile.scenes; onClicked: tap(tile.t)
+                        }
+
+                        // scene buttons along the bottom; the one in use is black
+                        Row {
+                            visible: tile.scenes
+                            anchors.left: parent.left; anchors.leftMargin: 26; anchors.right: parent.right; anchors.rightMargin: 26
+                            anchors.bottom: parent.bottom; anchors.bottomMargin: 22
+                            spacing: 14
+                            Repeater {
+                                model: tile.scenes ? tile.t.scenes : []
+                                Rectangle {
+                                    property bool active: root.sceneOn(tile.t, modelData)
+                                    width: Math.floor((parent.width - (tile.t.scenes.length - 1) * 14) / tile.t.scenes.length); height: 64
+                                    radius: 12; border.width: 3; color: active ? "black" : "white"
+                                    Text { anchors.centerIn: parent; text: modelData.name; font.pixelSize: 30; font.bold: true; color: parent.active ? "white" : "black" }
+                                    MouseArea { anchors.fill: parent; anchors.margins: -6; onClicked: root.tapScene(tile.t, modelData) }
+                                }
+                            }
                         }
 
                         // brightness slider: tap or drag along the bar, sent when you lift your finger
@@ -1172,9 +1442,12 @@ Rectangle {
                 Repeater {
                     model: lightRow.items
                     delegate: Rectangle {
-                        property bool on: isOn(modelData.entity)
-                        property bool offline: stateOf(modelData.entity) === "unavailable"
-                        width: root.land ? cinControls.width : Math.floor((cinControls.width - (lightRow.items.length - 1) * root.gap) / Math.max(1, lightRow.items.length)); height: 110
+                        // entity = toggle; entities = toggle together (any on → all off); action = script/scene,
+                        // shown "on" while every state in onWhen matches (e.g. pendant off + lamp on = Watching)
+                        property bool on: root.itemOn(modelData)
+                        property bool offline: modelData.entity ? stateOf(modelData.entity) === "unavailable" : false
+                        readonly property int perRow: root.land ? 1 : (lightRow.items.length > 3 ? 2 : lightRow.items.length)
+                        width: Math.floor((cinControls.width - (perRow - 1) * root.gap) / Math.max(1, perRow)); height: 110
                         radius: 16; border.width: offline ? 2 : 4; border.color: offline ? "#aaa" : "black"; color: on ? "black" : "white"
                         Image { x: 24; anchors.verticalCenter: parent.verticalCenter; width: 56; height: 56; smooth: true
                                 source: "qrc:/ui/tile/" + (modelData.icon || "floorlamp") + "-" + (parent.on ? "white" : "dark") + ".png" }
@@ -1185,7 +1458,7 @@ Rectangle {
                         }
                         Text { anchors.right: parent.right; anchors.rightMargin: 28; anchors.verticalCenter: parent.verticalCenter
                                text: parent.offline ? "Offline" : parent.on ? "On" : "Off"; font.pixelSize: 30; font.bold: parent.on; color: parent.on ? "white" : "#444" }
-                        MouseArea { anchors.fill: parent; enabled: !parent.offline; onClicked: tap({ entity: modelData.entity, name: modelData.name }) }
+                        MouseArea { anchors.fill: parent; enabled: !parent.offline; onClicked: root.itemTap(modelData) }
                     }
                 }
             }
@@ -1410,7 +1683,7 @@ Rectangle {
         Row {
             id: tabBar
             anchors.bottom: parent.bottom; anchors.bottomMargin: 24
-            anchors.horizontalCenter: parent.horizontalCenter
+            x: root.pad
             spacing: root.gap
             property var tabs: {
                 var t = [{ id: "home", label: "Home" }, { id: "today", label: "Today" }];
@@ -1422,10 +1695,74 @@ Rectangle {
             Repeater {
                 model: tabBar.tabs
                 delegate: Rectangle {
-                    width: Math.min(380, Math.floor((header.width - (tabBar.tabs.length - 1) * root.gap) / tabBar.tabs.length)); height: 96; radius: 18
+                    width: Math.min(380, Math.floor((header.width - 110 - tabBar.tabs.length * root.gap) / tabBar.tabs.length)); height: 96; radius: 18
                     color: root.page === modelData.id ? "black" : "white"; border.width: 4
                     Text { anchors.centerIn: parent; text: modelData.label; font.pixelSize: 40; font.bold: true; color: root.page === modelData.id ? "white" : "black" }
-                    MouseArea { anchors.fill: parent; onClicked: { root.page = modelData.id; if (modelData.id === "today") refreshToday(); if (modelData.id === "lists") refreshList(); if (modelData.id === "cinema") enterCinema(); if (modelData.id === "buses") refresh(); } }
+                    MouseArea { anchors.fill: parent; onClicked: { root.menuOpen = false; root.page = modelData.id; if (modelData.id === "today") refreshToday(); if (modelData.id === "lists") refreshList(); if (modelData.id === "cinema") enterCinema(); if (modelData.id === "buses") refresh(); } }
+                }
+            }
+        }
+
+        // ⋯ = HomePad itself (not the page): photo frame, turn the screen, refresh
+        Rectangle {
+            id: moreBtn
+            anchors.verticalCenter: tabBar.verticalCenter; anchors.right: header.right
+            width: 110; height: 96; radius: 18; border.width: 4
+            color: root.menuOpen ? "black" : "white"
+            Row {
+                anchors.centerIn: parent; spacing: 12
+                Repeater { model: 3; Rectangle { width: 14; height: 14; radius: 7; color: root.menuOpen ? "white" : "black" } }
+            }
+            MouseArea { anchors.fill: parent; onClicked: root.menuOpen = !root.menuOpen }
+        }
+        Item {
+            id: menuLayer
+            visible: root.menuOpen
+            anchors.fill: parent; z: 50
+            Rectangle { anchors.fill: parent; color: "white"; opacity: 0.7 }
+            MouseArea { anchors.fill: parent; onClicked: root.menuOpen = false }
+            Rectangle {
+                id: menuSheet
+                x: 0; width: parent.width; anchors.bottom: parent.bottom; anchors.bottomMargin: 24 + 96 + 24
+                height: menuCol.height + 64; color: "white"
+                Rectangle { width: parent.width; height: 4; color: "black" }
+                MouseArea { anchors.fill: parent }      // taps on the sheet don't close it
+                Column {
+                    id: menuCol
+                    x: root.pad; y: 36; width: parent.width - 2 * root.pad; spacing: 0
+                    Item {
+                        width: parent.width; height: 70
+                        Text { text: "HomePad"; font.pixelSize: 48; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
+                        Text {
+                            anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 25; color: "#444"
+                            text: (root.showOffline ? "Offline" : "Home Assistant ok") + (root.lastUpdate ? " · updated " + root.lastUpdate : "") + (root.battery >= 0 ? " · battery " + root.battery + "%" : "")
+                        }
+                    }
+                    Repeater {
+                        model: [
+                            { id: "frame", name: "Photo frame", sub: root.frameCfg ? "Show photos now · comes on by itself after " + (root.frameCfg.idleMinutes || 5) + " min" : "Not set up", show: !!root.frameCfg },
+                            { id: "turn", name: "Turn the screen", sub: root.land ? "Now landscape · switch to portrait" : "Now portrait · switch to landscape", show: true },
+                            { id: "refresh", name: "Refresh now", sub: root.lastUpdate ? "Last updated " + root.lastUpdate : "", show: true }
+                        ]
+                        Item {
+                            visible: modelData.show; width: menuCol.width; height: visible ? 118 : 0
+                            Rectangle { width: parent.width; height: 2; color: "#ccc" }
+                            Column {
+                                anchors.verticalCenter: parent.verticalCenter; spacing: 2
+                                Text { text: modelData.name; font.pixelSize: 36; font.bold: true }
+                                Text { text: modelData.sub; font.pixelSize: 25; color: "#555"; visible: text !== "" }
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: {
+                                    root.menuOpen = false;
+                                    if (modelData.id === "frame") root.startFrame(true);
+                                    else if (modelData.id === "turn") root.rotate();
+                                    else root.refresh();
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1484,13 +1821,19 @@ Rectangle {
                     text: Qt.formatDate(clock.now, "dddd d MMMM")
                           + (cfg && cfg.today && root.states[cfg.today.weather] ? "  ·  " + Math.round(attr(cfg.today.weather, "temperature")) + "°, " + shortCondition(stateOf(cfg.today.weather)) : "")
                 }
+                Text {
+                    property var bd: root.binDays()
+                    font.pixelSize: 32; textFormat: Text.StyledText; topPadding: 8
+                    text: bd.length && bd[0].days <= 1 ? "<b>" + (bd[0].days === 0 ? "Bins today" : "Bins out tonight") + "</b>: " + bd[0].what : ""
+                    visible: text !== ""
+                }
             }
 
             // next 12 hours: temperature line over rain bars
             Item {
                 id: weatherBox
-                anchors.left: frameClock.right; anchors.leftMargin: 64; anchors.bottom: parent.bottom
-                width: 640; height: 250
+                anchors.left: frameClock.right; anchors.leftMargin: 56; anchors.bottom: parent.bottom
+                width: 560; height: 250
                 Text { id: wTitle; text: "NEXT 12 HOURS"; font.pixelSize: 22; font.bold: true; font.letterSpacing: 2 }
                 Canvas {
                     id: frameWeather
@@ -1539,10 +1882,10 @@ Rectangle {
                 Canvas {
                     id: frameFlap
                     visible: !!(root.frameCfg && root.frameCfg.catFlap)
-                    width: parent.width; height: 90
+                    width: parent.width; height: 76
                     onPaint: {
                         var c = getContext("2d"); c.reset();
-                        var w = width, base = 62;
+                        var w = width, base = 50;
                         // night shading 18:00–07:00 so the ticks have some context
                         var now = new Date(), t0 = now.getTime() - 24 * 3600 * 1000;
                         c.fillStyle = "#e6e6e6";
@@ -1557,18 +1900,19 @@ Rectangle {
                         c.textAlign = "right"; c.fillText("now", w, base + 26);
                     }
                 }
-                Text {
-                    width: parent.width; elide: Text.ElideRight; font.pixelSize: 30
-                    property var rows: root.busRows()
-                    text: rows.length ? rows[0].line + " into town in " + (rows[0].mins <= 0 ? "under a minute" : rows[0].mins + " min") : ""
-                    visible: text !== ""
-                }
-                Text {
-                    width: parent.width; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; font.pixelSize: 28
-                    property var bd: root.binDays()
-                    textFormat: Text.StyledText
-                    text: bd.length && bd[0].days <= 1 ? "<b>" + (bd[0].days === 0 ? "Bins today" : "Bins out tonight") + "</b>: " + bd[0].what : ""
-                    visible: text !== ""
+                // the next few buses, to plan by
+                Column {
+                    width: parent.width; spacing: 2
+                    property var rows: root.busRows().filter(function (r) { return r.mins >= 0; }).slice(0, 3)
+                    visible: !!root.bus && rows.length > 0
+                    Text { text: "NEXT BUSES"; font.pixelSize: 22; font.bold: true; font.letterSpacing: 2; topPadding: 6 }
+                    Repeater {
+                        model: parent.rows
+                        Text {
+                            width: parent.width; elide: Text.ElideRight; font.pixelSize: 30; textFormat: Text.StyledText
+                            text: "<b>" + modelData.line + "</b>  " + modelData.time + "  ·  " + (modelData.mins <= 0 ? "due" : modelData.mins + " min")
+                        }
+                    }
                 }
             }
         }

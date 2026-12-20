@@ -107,4 +107,12 @@ Item {
     // Delete this section to turn the frame off.
     property var frame: ({ photos: "/local/homepad/CHANGE-ME-random-folder/", idleMinutes: 5, minutes: 20, turn: 90,
                            catFlap: "" })
+
+    // Optional: Home as rooms instead of tiles. summary = plain figures across the top (lights, doors, bins, weather);
+    // each room has sensors (plain text; spark: true adds a 24-hour line) and controls (entity, entities = together,
+    // action + onWhen, or scenes = a row of scene buttons run by a script with a `scene` field).
+    // property var summary: [ { kind: "lights", entities: ["light.kitchen"] }, { kind: "bins" }, { kind: "weather" } ]
+    // property var rooms: [ { name: "Kitchen",
+    //     sensors: [ { entity: "sensor.kitchen_temperature", unit: "°", decimals: 1, spark: true } ],
+    //     controls: [ { name: "Lamp", entity: "light.kitchen" } ] } ]
 }
