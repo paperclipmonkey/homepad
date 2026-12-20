@@ -66,7 +66,7 @@ Opens by itself in the morning (before 10am):
 - Each photo fades into white "paper" at the bottom, with the time, the next 12 hours of temperature and rain, the
   last day of cat-flap activity (or any motion sensor), the next bus and, on bin night, the bins.
 - Home Assistant does the photo work: it checks the album every 15 minutes, crops each photo to the screen, and
-  converts it to the tablet's 16 greys with dithering, so the tablet only shows a ready-made picture. Tap to go back.
+  converts it to the tablet's 16 greys with dithering, so the tablet only shows a ready-made picture. Swipe for the next or previous photo; tap to go back.
 
 ### Made for e-ink
 - Black on white, large type and big touch targets; nothing animates.

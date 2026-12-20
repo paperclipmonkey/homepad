@@ -758,6 +758,11 @@ Rectangle {
         photoIdx++;
         photoUrl = cfg.url + frameCfg.photos + photos[photoIdx];
     }
+    function prevPhoto() {
+        if (!photos.length) return;
+        photoIdx = (photoIdx - 1 + photos.length) % photos.length;
+        photoUrl = cfg.url + frameCfg.photos + photos[photoIdx];
+    }
     function startFrame(manual) {
         if (!frameCfg || framing || (!manual && (page === "cinema" || showOffline))) return;
         framing = true;
@@ -1806,7 +1811,19 @@ Rectangle {
             anchors.fill: parent; source: root.framing ? root.photoUrl : ""; fillMode: Image.PreserveAspectCrop
             smooth: false; asynchronous: true; cache: false
         }
-        MouseArea { anchors.fill: parent; onClicked: root.stopFrame() }
+        // swipe left/right for the next/previous photo; a tap goes back to the controls
+        MouseArea {
+            anchors.fill: parent
+            property real sx: 0; property real sy: 0
+            onPressed: function (m) { sx = m.x; sy = m.y; }
+            onReleased: function (m) {
+                var dx = m.x - sx, dy = m.y - sy;
+                if (Math.abs(dx) > 120 && Math.abs(dx) > 1.5 * Math.abs(dy)) {
+                    if (dx < 0) root.nextPhoto(); else root.prevPhoto();
+                    photoTimer.restart();
+                } else if (Math.abs(dx) < 40 && Math.abs(dy) < 40) root.stopFrame();
+            }
+        }
 
         // info band: four columns on the white paper below the photo's fade (the Pi fades 66–80 % of the height)
         Item {
@@ -1963,7 +1980,7 @@ Rectangle {
 
     // remote control for testing: write lines to /tmp/homepad/cmd on the tablet, e.g.
     //   echo "page cinema" > /tmp/homepad/cmd     (pages: home today lists cinema buses)
-    //   frame | stopframe | nextphoto | refresh | rotate | menu | nomenu
+    //   frame | stopframe | nextphoto | prevphoto | refresh | rotate | menu | nomenu
     // HomePad reads the file every 2 s, runs the lines and empties it.
     function runCmd(line) {
         var a = line.trim().split(/\s+/), c = a[0];
@@ -1972,6 +1989,7 @@ Rectangle {
         else if (c === "frame") startFrame(true);
         else if (c === "stopframe") stopFrame();
         else if (c === "nextphoto") nextPhoto();
+        else if (c === "prevphoto") prevPhoto();
         else if (c === "refresh") refresh();
         else if (c === "rotate") rotate();
         else if (c === "menu") menuOpen = true;
