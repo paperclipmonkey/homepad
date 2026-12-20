@@ -769,7 +769,11 @@ Rectangle {
         refreshToday(); refreshFlap();
         if (photos.length) nextPhoto(); else loadPhotos(nextPhoto);
     }
-    function stopFrame() { framing = false; idleTimer.restart(); refresh(); }
+    function stopFrame() { framing = false; idleTimer.restart(); refresh(); clearScreen(); }
+    // e-ink ghosting: after the dithered photo, flash the whole screen black then white so the panel does a
+    // full clean redraw instead of leaving the photo's imprint under the controls
+    function clearScreen() { cleaner.color = "black"; cleaner.visible = true; cleanStep.restart(); }
+    Timer { id: cleanStep; interval: 350; onTriggered: { if (cleaner.color == "#000000") { cleaner.color = "white"; restart(); } else cleaner.visible = false; } }
     function refreshFlap() {
         if (!frameCfg || !frameCfg.catFlap) return;
         var start = new Date(Date.now() - 24 * 3600 * 1000);
@@ -1992,6 +1996,7 @@ Rectangle {
         else if (c === "prevphoto") prevPhoto();
         else if (c === "refresh") refresh();
         else if (c === "rotate") rotate();
+        else if (c === "clear") clearScreen();
         else if (c === "menu") menuOpen = true;
         else if (c === "nomenu") menuOpen = false;
     }
@@ -2008,6 +2013,8 @@ Rectangle {
             x.open("GET", "file:///tmp/homepad/cmd"); x.send();
         }
     }
+
+    Rectangle { id: cleaner; anchors.fill: parent; z: 3000; visible: false; color: "black" }
 
     // any touch keeps the controls awake (the press still goes through to whatever is underneath)
     MouseArea {
