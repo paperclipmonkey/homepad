@@ -1,0 +1,26 @@
+# HomePad photo frame: keeps /config/www/homepad/<secret dir>/ in step with the "Homepad" iCloud shared album.
+# scripts/homepad_photos.py does the work (album key + folder name in secrets.yaml: homepad_album_key,
+# homepad_photos_dir). Each run handles ~45 s of new photos, so a big batch fills in over a few runs.
+# Run now: Developer tools → Events → fire `homepad_photos_run`.
+shell_command:
+  homepad_photos: "python3 /config/scripts/homepad_photos.py"
+
+automation:
+  - id: homepad_photos_sync
+    alias: HomePad photos sync
+    mode: single
+    triggers:
+      - trigger: time_pattern
+        minutes: "/15"
+      - trigger: event
+        event_type: homepad_photos_run
+      - trigger: homeassistant
+        event: start
+    actions:
+      - action: shell_command.homepad_photos
+        response_variable: result
+      - action: system_log.write
+        data:
+          level: debug
+          logger: homepad_photos
+          message: "{{ result.stdout | default(result) }}"

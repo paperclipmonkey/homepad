@@ -99,4 +99,12 @@ Item {
         names: { "General Waste": "black bin", "Recycling": "recycling", "Food Waste": "food", "Garden Waste": "garden" },
         weekly: ["Food Waste"]
     })
+
+    // Photo frame (optional): after idleMinutes untouched, show photos from an iCloud shared album that Home Assistant
+    // prepares (homeassistant/packages/homepad_photos.yaml). photos = "/local/homepad/" + your homepad_photos_dir + "/".
+    // minutes = how long each photo stays; turn = 90 or 270, whichever way up your tablet sits on its side;
+    // catFlap = any binary_sensor whose last day of "on" moments you'd like as a little strip (or leave it out).
+    // Delete this section to turn the frame off.
+    property var frame: ({ photos: "/local/homepad/CHANGE-ME-random-folder/", idleMinutes: 5, minutes: 20, turn: 90,
+                           catFlap: "" })
 }

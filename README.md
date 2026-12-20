@@ -61,6 +61,13 @@ Opens by itself in the morning (before 10am):
 
 <br clear="right">
 
+### Photo frame (optional)
+- After a few idle minutes HomePad turns into a landscape photo frame, showing photos from an iCloud **shared album**.
+- Each photo fades into white "paper" at the bottom, with the time, the next 12 hours of temperature and rain, the
+  last day of cat-flap activity (or any motion sensor), the next bus and, on bin night, the bins.
+- Home Assistant does the photo work: it checks the album every 15 minutes, crops each photo to the screen, and
+  converts it to the tablet's 16 greys with dithering, so the tablet only shows a ready-made picture. Tap to go back.
+
 ### Made for e-ink
 - Black on white, large type and big touch targets; nothing animates.
 - Portrait or landscape (the rotate button is remembered).
@@ -119,6 +126,14 @@ The Cinema and Buses tabs need a little Home Assistant config. Copy the files yo
   `media_player.fire_tv`, or rename it in the file.
 - **`homepad_buses.yaml`**: one sensor for one bus stop. Put your stop code (from its bustimes.org address) and bus
   numbers in the places marked `CHANGE ME`.
+
+- **`homepad_photos.yaml`** + **`scripts/homepad_photos.py`** (photo frame): put the script in your config's
+  `scripts` folder. In the Photos app, make a shared album, turn on **Public Website** and copy its link
+  (`https://photos.icloud.com/shared/album/<key>`). Then add to `secrets.yaml`:
+  `homepad_album_key: <key>` and `homepad_photos_dir: <any long random name>`. The random folder name matters,
+  because Home Assistant serves `/local/` without a login. Set `frame.photos` in config.qml to
+  `/local/homepad/<that name>/`. Videos are skipped. The script reads Apple's public web API for shared albums,
+  which isn't documented and could change.
 
 ## Try it on a computer
 

@@ -9,7 +9,7 @@ Rectangle {
     color: "white"
 
     signal close
-    function unloading() { poll.stop(); slowPoll.stop(); cinemaPoll.stop(); feedPoll.stop(); }
+    function unloading() { poll.stop(); slowPoll.stop(); cinemaPoll.stop(); feedPoll.stop(); idleTimer.stop(); photoTimer.stop(); }
 
     // ---------- settings (loaded from the app folder, outside resources.rcc) ----------
     property string appDir: "file:///home/root/xovi/exthome/appload/homepad/"   // the preview script points this elsewhere
@@ -606,6 +606,65 @@ Rectangle {
         if (out.length === 0) out.push("All quiet: doors shut, nothing running");
         return out;
     }
+
+    // ---------- photo frame ----------
+    // After a few idle minutes HomePad turns into a landscape photo frame: a photo from the shared album (prepared by
+    // Home Assistant's homepad_photos.py as 1872×1404 16-grey PNGs that fade into white at the bottom), with the
+    // time, the next 12 hours of temperature and rain, cat-flap activity and the next bus on the "paper" below.
+    // Any tap goes back to the controls. cfg.frame = { photos: "/local/homepad/<folder>/", idleMinutes, minutes,
+    // turn (90 or 270), catFlap: "binary_sensor…" } — leave it out to turn the frame off.
+    readonly property var frameCfg: cfg && cfg.frame ? cfg.frame : null
+    property bool framing: false
+    property var photos: []
+    property int photoIdx: -1
+    property string photoUrl: ""
+    property var flapTicks: []          // visit times as fractions of the last 24 h (0 = 24 h ago, 1 = now)
+    function touched() { if (frameCfg) idleTimer.restart(); }
+    function loadPhotos(then) {
+        if (!frameCfg || !frameCfg.photos) return;
+        var x = new XMLHttpRequest();
+        x.onreadystatechange = function () {
+            if (x.readyState !== XMLHttpRequest.DONE) return;
+            try {
+                var list = JSON.parse(x.responseText).photos.map(function (p) { return p.file; });
+                for (var i = list.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)); var t = list[i]; list[i] = list[j]; list[j] = t; }
+                root.photos = list; root.photoIdx = -1;
+            } catch (e) {}
+            if (then) then();
+        };
+        x.open("GET", cfg.url + frameCfg.photos + "index.json?t=" + Date.now()); x.send();
+    }
+    function nextPhoto() {
+        if (!photos.length) return;
+        if (photoIdx + 1 >= photos.length) { loadPhotos(function () { if (root.photos.length) { root.photoIdx = 0; root.photoUrl = cfg.url + frameCfg.photos + root.photos[0]; } }); return; }
+        photoIdx++;
+        photoUrl = cfg.url + frameCfg.photos + photos[photoIdx];
+    }
+    function startFrame() {
+        if (!frameCfg || framing || page === "cinema" || showOffline) return;
+        framing = true;
+        refreshToday(); refreshFlap();
+        if (photos.length) nextPhoto(); else loadPhotos(nextPhoto);
+    }
+    function stopFrame() { framing = false; idleTimer.restart(); refresh(); }
+    function refreshFlap() {
+        if (!frameCfg || !frameCfg.catFlap) return;
+        var start = new Date(Date.now() - 24 * 3600 * 1000);
+        api("GET", "/api/history/period/" + start.toISOString() + "?filter_entity_id=" + frameCfg.catFlap + "&minimal_response&no_attributes", null, function (r) {
+            var out = [], rows = r && r.length ? r[0] : [], t0 = start.getTime();
+            for (var i = 0; i < rows.length; i++) {
+                if (rows[i].state !== "on") continue;
+                var f = (new Date(rows[i].last_changed).getTime() - t0) / (24 * 3600 * 1000);
+                if (f >= 0 && f <= 1) out.push(f);
+            }
+            root.flapTicks = out;
+        });
+    }
+    function next12() { return root.hourly.slice(0, 12); }
+    Timer { id: idleTimer; interval: (root.frameCfg && root.frameCfg.idleMinutes ? root.frameCfg.idleMinutes : 5) * 60000; running: !!root.frameCfg && !root.framing; onTriggered: root.startFrame() }
+    Timer { id: photoTimer; interval: (root.frameCfg && root.frameCfg.minutes ? root.frameCfg.minutes : 20) * 60000; repeat: true; running: root.framing; onTriggered: { root.nextPhoto(); root.refreshFlap(); } }
+    onHourlyChanged: if (typeof frameWeather !== "undefined") frameWeather.requestPaint()
+    onFlapTicksChanged: if (typeof frameFlap !== "undefined") frameFlap.requestPaint()
 
     Item {
         id: view
@@ -1391,5 +1450,133 @@ Rectangle {
             }
         }
 
+    }
+
+    // ================= PHOTO FRAME (landscape, over everything) =================
+    Item {
+        id: frame
+        visible: root.framing
+        anchors.centerIn: parent
+        width: root.height; height: root.width
+        rotation: root.frameCfg && root.frameCfg.turn !== undefined ? root.frameCfg.turn : (root.land ? root.turn : 90)
+        readonly property string serif: "EB Garamond"
+
+        Rectangle { anchors.fill: parent; color: "white" }
+        Image {      // already 1872×1404 and dithered on the Pi: show it pixel for pixel
+            anchors.fill: parent; source: root.framing ? root.photoUrl : ""; fillMode: Image.PreserveAspectCrop
+            smooth: false; asynchronous: true; cache: false
+        }
+        MouseArea { anchors.fill: parent; onClicked: root.stopFrame() }
+
+        Item {
+            id: band
+            x: 72; width: parent.width - 144; height: 290
+            anchors.bottom: parent.bottom; anchors.bottomMargin: 48
+
+            // time + date + now
+            Column {
+                id: frameClock
+                anchors.left: parent.left; anchors.bottom: parent.bottom
+                spacing: 2
+                Text { text: Qt.formatTime(clock.now, "HH:mm"); font.pixelSize: 190; font.bold: true; font.letterSpacing: -6; lineHeight: 0.85 }
+                Text {
+                    font.family: frame.serif; font.italic: true; font.pixelSize: 40
+                    text: Qt.formatDate(clock.now, "dddd d MMMM")
+                          + (cfg && cfg.today && root.states[cfg.today.weather] ? "  ·  " + Math.round(attr(cfg.today.weather, "temperature")) + "°, " + shortCondition(stateOf(cfg.today.weather)) : "")
+                }
+            }
+
+            // next 12 hours: temperature line over rain bars
+            Item {
+                id: weatherBox
+                anchors.left: frameClock.right; anchors.leftMargin: 64; anchors.bottom: parent.bottom
+                width: 640; height: 250
+                Text { id: wTitle; text: "NEXT 12 HOURS"; font.pixelSize: 22; font.bold: true; font.letterSpacing: 2 }
+                Canvas {
+                    id: frameWeather
+                    anchors.top: wTitle.bottom; anchors.topMargin: 8; width: parent.width; height: parent.height - wTitle.height - 8
+                    onPaint: {
+                        var c = getContext("2d"); c.reset();
+                        var hs = root.next12(); if (hs.length < 2) return;
+                        var w = width, h = height, top = 34, bottom = h - 34, mid = top + (bottom - top) * 0.55;
+                        var lo = 1e9, hi = -1e9, rainMax = 1;
+                        for (var i = 0; i < hs.length; i++) { lo = Math.min(lo, hs[i].temperature); hi = Math.max(hi, hs[i].temperature); rainMax = Math.max(rainMax, hs[i].precipitation || 0); }
+                        if (hi - lo < 4) { var m = (hi + lo) / 2; lo = m - 2; hi = m + 2; }
+                        var step = w / hs.length;
+                        // rain: solid bars from the baseline (mm), none when dry
+                        c.fillStyle = "#555";
+                        for (i = 0; i < hs.length; i++) {
+                            var mm = hs[i].precipitation || 0; if (mm <= 0) continue;
+                            var bh = Math.max(6, (bottom - mid) * mm / rainMax);
+                            c.fillRect(i * step + 6, bottom - bh, step - 12, bh);
+                        }
+                        c.fillStyle = "black"; c.fillRect(0, bottom, w, 2);
+                        // temperature line
+                        function ty(t) { return top + (mid - top) * (1 - (t - lo) / (hi - lo)); }
+                        c.strokeStyle = "black"; c.lineWidth = 5; c.lineJoin = "round"; c.beginPath();
+                        for (i = 0; i < hs.length; i++) { var x = i * step + step / 2; if (i) c.lineTo(x, ty(hs[i].temperature)); else c.moveTo(x, ty(hs[i].temperature)); }
+                        c.stroke();
+                        // labels: warmest + coldest temperature, a few hours, rain total
+                        c.font = "bold 26px sans-serif"; c.textAlign = "center";
+                        var iHi = 0, iLo = 0;
+                        for (i = 1; i < hs.length; i++) { if (hs[i].temperature > hs[iHi].temperature) iHi = i; if (hs[i].temperature < hs[iLo].temperature) iLo = i; }
+                        c.fillText(Math.round(hs[iHi].temperature) + "°", iHi * step + step / 2, ty(hs[iHi].temperature) - 14);
+                        if (iLo !== iHi) c.fillText(Math.round(hs[iLo].temperature) + "°", iLo * step + step / 2, ty(hs[iLo].temperature) + 36);
+                        c.font = "22px sans-serif";
+                        for (i = 0; i < hs.length; i += 3) c.fillText(Qt.formatTime(new Date(hs[i].datetime), "HH:mm"), i * step + step / 2, h - 4);
+                        var total = 0; for (i = 0; i < hs.length; i++) total += hs[i].precipitation || 0;
+                        c.textAlign = "right"; c.font = "bold 22px sans-serif";
+                        c.fillText(total < 0.2 ? "dry" : (total < 1 ? "a little rain" : Math.round(total) + " mm rain"), w, 16);
+                    }
+                }
+            }
+
+            // cat flap activity (no direction or cat, just when) + next bus
+            Column {
+                anchors.left: weatherBox.right; anchors.leftMargin: 56; anchors.right: parent.right; anchors.bottom: parent.bottom
+                spacing: 10
+                Text { text: "CAT FLAP · 24 H"; font.pixelSize: 22; font.bold: true; font.letterSpacing: 2; visible: !!(root.frameCfg && root.frameCfg.catFlap) }
+                Canvas {
+                    id: frameFlap
+                    visible: !!(root.frameCfg && root.frameCfg.catFlap)
+                    width: parent.width; height: 90
+                    onPaint: {
+                        var c = getContext("2d"); c.reset();
+                        var w = width, base = 62;
+                        // night shading 18:00–07:00 so the ticks have some context
+                        var now = new Date(), t0 = now.getTime() - 24 * 3600 * 1000;
+                        c.fillStyle = "#e6e6e6";
+                        for (var k = 0; k < 24 * 4; k++) {
+                            var d = new Date(t0 + k * 15 * 60000), hr = d.getHours();
+                            if (hr >= 18 || hr < 7) c.fillRect(k / 96 * w, 6, w / 96 + 1, base - 6);
+                        }
+                        c.fillStyle = "black"; c.fillRect(0, base, w, 2);
+                        var t = root.flapTicks;
+                        for (var i = 0; i < t.length; i++) c.fillRect(Math.round(t[i] * (w - 5)), 10, 5, base - 10);
+                        c.font = "20px sans-serif"; c.textAlign = "left"; c.fillText(Qt.formatTime(new Date(t0), "HH:mm"), 0, base + 26);
+                        c.textAlign = "right"; c.fillText("now", w, base + 26);
+                    }
+                }
+                Text {
+                    width: parent.width; elide: Text.ElideRight; font.pixelSize: 30
+                    property var rows: root.busRows()
+                    text: rows.length ? rows[0].line + " into town in " + (rows[0].mins <= 0 ? "under a minute" : rows[0].mins + " min") : ""
+                    visible: text !== ""
+                }
+                Text {
+                    width: parent.width; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; font.pixelSize: 28
+                    property var bd: root.binDays()
+                    textFormat: Text.StyledText
+                    text: bd.length && bd[0].days <= 1 ? "<b>" + (bd[0].days === 0 ? "Bins today" : "Bins out tonight") + "</b>: " + bd[0].what : ""
+                    visible: text !== ""
+                }
+            }
+        }
+    }
+
+    // any touch keeps the controls awake (the press still goes through to whatever is underneath)
+    MouseArea {
+        anchors.fill: parent; z: 1000
+        onPressed: { root.touched(); mouse.accepted = false; }
     }
 }
